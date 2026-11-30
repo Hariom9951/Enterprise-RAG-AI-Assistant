@@ -11,12 +11,15 @@ from celery import Celery
 from celery.schedules import crontab
 
 from app.config.settings import settings
+from app.db.url_utils import prepare_celery_redis_url
+
+_celery_redis_url = prepare_celery_redis_url(settings.redis_url)
 
 # ── Celery App Instantiation ──────────────────────────────────────────────────
 celery_app = Celery(
     "rag_tasks",
-    broker=settings.redis_url,
-    backend=settings.redis_url,
+    broker=_celery_redis_url,
+    backend=_celery_redis_url,
     include=["app.tasks.document_tasks"],
 )
 
@@ -27,6 +30,7 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    broker_connection_retry_on_startup=True,
     task_acks_late=True,  # Acknowledge tasks after execution completes (not before)
     worker_prefetch_multiplier=1,  # Prefetch 1 task at a time to prevent task pooling imbalances
     task_reject_on_worker_lost=True,  # Reject task if worker dies so it is requeued automatically

@@ -40,7 +40,8 @@ class RAGQueryRequest(BaseModel):
         default=True, description="Enable metadata, freshness, similarity reranking."
     )
     provider: str | None = Field(
-        default=None, description="Optional provider override (default: gemini)."
+        default=None,
+        description="Optional LLM provider override ('gemini' or 'groq'; defaults to server default).",
     )
     model: str | None = Field(default=None, description="Optional model name override.")
 
@@ -144,3 +145,24 @@ class RAGModelItem(BaseModel):
     provider: str
     model_name: str
     is_default: bool
+
+
+class LLMProviderModelSpec(BaseModel):
+    """Capability descriptor for a model within an LLM provider."""
+
+    model_name: str
+    supports_streaming: bool = True
+    supports_tool_calling: bool = True
+
+
+class LLMProviderStatusItem(BaseModel):
+    """Safe runtime status and model options for a configured LLM provider."""
+
+    provider: str
+    display_name: str
+    configured: bool
+    is_default: bool
+    default_model: str
+    supports_streaming: bool
+    supports_tool_calling: bool
+    models: list[LLMProviderModelSpec] = Field(default_factory=list)

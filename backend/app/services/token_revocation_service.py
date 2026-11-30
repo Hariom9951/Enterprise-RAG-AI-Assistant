@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any
 
 from loguru import logger
 from redis.asyncio import Redis
@@ -61,6 +60,7 @@ class TokenRevocationService:
             current_loop and pool_loop and pool_loop is not current_loop
         ):
             self._redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        assert self._redis is not None
         return self._redis
 
     async def revoke_family(

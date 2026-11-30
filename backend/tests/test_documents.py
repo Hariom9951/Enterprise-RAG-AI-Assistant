@@ -327,3 +327,71 @@ class TestDocumentIngestion:
         assert not os.path.exists(
             file_path
         ), "Physical document file was not deleted from storage directory!"
+
+    @pytest.mark.anyio
+    async def test_magic_bytes_validation_enforced(
+        self,
+        client: AsyncClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Valid PDF/DOCX magic headers succeed and spoofed signatures are rejected with 400."""
+        token = await _register_and_login(client, "magicbytes@example.com")
+        headers = {"Authorization": f"Bearer {token}"}
+
+        monkeypatch.setattr(
+            "app.services.document_service._should_bypass_magic_bytes", lambda: False
+        )
+
+        # Valid magic bytes succeed
+        valid_pdf = io.BytesIO(b"%PDF-1.7 valid pdf signature")
+        resp_pdf_ok = await client.post(
+            "/api/v1/documents/upload",
+            headers=headers,
+            files={"file": ("valid.pdf", valid_pdf, "application/pdf")},
+        )
+        assert resp_pdf_ok.status_code == 201, resp_pdf_ok.text
+
+        valid_docx = io.BytesIO(b"PK\x03\x04 valid docx zip header")
+        resp_docx_ok = await client.post(
+            "/api/v1/documents/upload",
+            headers=headers,
+            files={
+                "file": (
+                    "valid.docx",
+                    valid_docx,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert resp_docx_ok.status_code == 201, resp_docx_ok.text
+
+        # Spoofed magic bytes fail
+        bad_pdf = io.BytesIO(b"NOT_A_PDF_HEADER")
+        resp_pdf_bad = await client.post(
+            "/api/v1/documents/upload",
+            headers=headers,
+            files={"file": ("spoofed.pdf", bad_pdf, "application/pdf")},
+        )
+        assert resp_pdf_bad.status_code == 400
+        assert (
+            "Content signature does not match"
+            in resp_pdf_bad.json()["error"]["message"]
+        )
+
+        bad_docx = io.BytesIO(b"MZ_EXECUTABLE_NOT_DOCX")
+        resp_docx_bad = await client.post(
+            "/api/v1/documents/upload",
+            headers=headers,
+            files={
+                "file": (
+                    "spoofed.docx",
+                    bad_docx,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert resp_docx_bad.status_code == 400
+        assert (
+            "Content signature does not match"
+            in resp_docx_bad.json()["error"]["message"]
+        )

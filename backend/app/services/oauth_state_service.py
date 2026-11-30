@@ -21,9 +21,10 @@ import json
 import re
 import secrets
 import uuid
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Final, cast
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -177,6 +178,11 @@ def validate_frontend_redirect_url(url: str | None) -> str:
     allowed_origins = [
         o.rstrip("/").lower() for o in settings.allowed_origins if o != "*"
     ]
+    if settings.frontend_url and settings.frontend_url.strip():
+        fe_parsed = urlparse(settings.frontend_url.strip())
+        if fe_parsed.scheme in ("http", "https") and fe_parsed.netloc:
+            allowed_origins.append(f"{fe_parsed.scheme}://{fe_parsed.netloc}".lower())
+
     if origin not in allowed_origins:
         raise OAuthInvalidRedirectError(
             f"Redirect URL origin '{origin}' is not in configured allowed origins."
@@ -215,6 +221,7 @@ class OAuthStateService:
             current_loop and pool_loop and pool_loop is not current_loop
         ):
             self._redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        assert self._redis is not None
         return self._redis
 
     async def create_state(
@@ -243,9 +250,7 @@ class OAuthStateService:
         code_challenge = compute_pkce_challenge(code_verifier)
 
         ttl = (
-            ttl_seconds
-            if ttl_seconds is not None
-            else settings.oauth_state_ttl_seconds
+            ttl_seconds if ttl_seconds is not None else settings.oauth_state_ttl_seconds
         )
 
         payload = {
@@ -295,11 +300,11 @@ class OAuthStateService:
 
         try:
             r = self._get_redis()
-            raw_val = await r.eval(LUA_GETDEL, 1, redis_key)
-        except Exception as exc:
-            logger.error(
-                f"[OAuthState] Redis failure during state consumption: {exc}"
+            raw_val = await cast(
+                Awaitable[str | bytes | None], r.eval(LUA_GETDEL, 1, redis_key)
             )
+        except Exception as exc:
+            logger.error(f"[OAuthState] Redis failure during state consumption: {exc}")
             raise OAuthStateStorageError(
                 "OAuth state storage unavailable during validation. Authorization rejected."
             ) from exc
@@ -363,7 +368,7 @@ class OAuthStateService:
             data = json.loads(raw_val)
             if data.get("provider") != expected_provider.lower().strip():
                 return "/settings"
-            return data.get("frontend_redirect_url", "/settings")
+            return str(data.get("frontend_redirect_url") or "/settings")
         except Exception:
             return "/settings"
 

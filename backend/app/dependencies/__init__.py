@@ -92,12 +92,12 @@ async def get_current_user(
                 if isinstance(family_id_raw, uuid.UUID)
                 else uuid.UUID(str(family_id_raw))
             )
-        except (ValueError, TypeError):
+        except (ValueError, TypeError) as exc:
             logger.warning(
                 "Access token contains malformed family_id claim",
                 extra={"user_id": payload.get("sub")},
             )
-            raise UnauthorizedException(message="Invalid token claims.")
+            raise UnauthorizedException(message="Invalid token claims.") from exc
 
         is_revoked = await token_revocation_service.is_family_revoked(
             family_id=family_uuid,
@@ -207,4 +207,3 @@ __all__ = [
     "AdminUser",
     "OptionalUser",
 ]
-

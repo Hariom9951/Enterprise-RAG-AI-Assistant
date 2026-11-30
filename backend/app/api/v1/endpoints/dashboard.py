@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies import get_current_active_user, get_db
@@ -22,6 +22,10 @@ from app.models.rag_query import RagQuery
 from app.models.search_query import SearchQuery
 from app.models.user import User
 from app.schemas.dashboard import DashboardStatisticsResponse
+from app.services.llm_providers import (
+    GEMINI_QUOTA_EXHAUSTED_MESSAGE,
+    GROQ_QUOTA_EXHAUSTED_MESSAGE,
+)
 
 router = APIRouter()
 
@@ -78,7 +82,7 @@ async def get_dashboard_statistics(
         or 0
     )
 
-    # 4. Today's Queries Count
+    # 4. Today's Queries Count (exclude failed quota/error responses)
     today_start = datetime.now(UTC).date()
     todays_queries = (
         await db.scalar(
@@ -86,6 +90,14 @@ async def get_dashboard_statistics(
                 and_(
                     RagQuery.user_id == user_id,
                     func.date(RagQuery.created_at) == today_start,
+                    not_(
+                        RagQuery.answer_text.in_(
+                            (
+                                GEMINI_QUOTA_EXHAUSTED_MESSAGE,
+                                GROQ_QUOTA_EXHAUSTED_MESSAGE,
+                            )
+                        )
+                    ),
                 )
             )
         )

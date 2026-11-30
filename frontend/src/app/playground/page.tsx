@@ -6,10 +6,12 @@ import {
   ragApi,
   documentsApi,
   DocumentResponse,
+  LLMProviderStatusItem,
   RAGQueryResponse,
   RAGStatisticsResponse,
   SearchFilters,
 } from "@/lib/api";
+import { resolveSelectedProviderAndModel } from "@/lib/llmConfig";
 import {
   Loader2,
   Send,
@@ -34,6 +36,7 @@ export default function RAGPlaygroundPage() {
   const [useReranker, setUseReranker] = useState(true);
   const [provider, setProvider] = useState("gemini");
   const [model, setModel] = useState("gemini-3.5-flash");
+  const [providers, setProviders] = useState<LLMProviderStatusItem[]>([]);
 
   // Filtering criteria
   const [allDocs, setAllDocs] = useState<DocumentResponse[]>([]);
@@ -57,13 +60,25 @@ export default function RAGPlaygroundPage() {
   // Load models, documents, and user statistics on startup
   const loadInitialData = useCallback(async () => {
     try {
-      const docList = await documentsApi.list({ limit: 100 });
+      const [docList, providerList, statsObj] = await Promise.all([
+        documentsApi.list({ limit: 100 }),
+        ragApi.getProviders().catch(() => []),
+        ragApi.getStatistics(),
+      ]);
       setAllDocs(docList);
-      
-      await ragApi.getModels();
-      
-      const statsObj = await ragApi.getStatistics();
+      setProviders(providerList);
       setStats(statsObj);
+
+      if (providerList.length > 0) {
+        const saved =
+          typeof window !== "undefined" ? localStorage.getItem("rag_settings") : null;
+        const parsed = saved ? JSON.parse(saved) : null;
+        const resolved = resolveSelectedProviderAndModel(providerList, parsed);
+        setProvider(resolved.provider);
+        setModel(resolved.model);
+      } else {
+        await ragApi.getModels().catch(() => []);
+      }
     } catch (e) {
       console.error("Failed to load playground assets", e);
     } finally {
@@ -226,12 +241,35 @@ export default function RAGPlaygroundPage() {
                   <select
                     value={provider}
                     onChange={(e) => {
-                      setProvider(e.target.value);
-                      setModel("gemini-2.5-flash");
+                      const nextProv = e.target.value;
+                      const entry = providers.find(
+                        (p) => p.provider.toLowerCase() === nextProv
+                      );
+                      if (entry && !entry.configured) return;
+                      setProvider(nextProv);
+                      setModel(
+                        entry?.default_model ||
+                          (nextProv === "groq"
+                            ? "llama-3.3-70b-versatile"
+                            : "gemini-3.5-flash")
+                      );
                     }}
                     className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 outline-none cursor-pointer hover:border-slate-700 font-medium"
                   >
-                    <option value="gemini">Google Gemini</option>
+                    {providers.length > 0 ? (
+                      providers.map((p) => (
+                        <option
+                          key={p.provider}
+                          value={p.provider.toLowerCase()}
+                          disabled={!p.configured}
+                        >
+                          {p.display_name}
+                          {!p.configured ? " (Not configured)" : ""}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="gemini">Google Gemini</option>
+                    )}
                   </select>
                 </label>
 
@@ -242,9 +280,48 @@ export default function RAGPlaygroundPage() {
                     onChange={(e) => setModel(e.target.value)}
                     className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 outline-none cursor-pointer hover:border-slate-700 font-medium"
                   >
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (default)</option>
-                    <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                    <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                    {(() => {
+                      const activeProvObj = providers.find(
+                        (p) => p.provider.toLowerCase() === provider
+                      );
+                      const provModels = activeProvObj?.models || [];
+                      if (provModels.length > 0) {
+                        return provModels.map((m) => (
+                          <option key={m.model_name} value={m.model_name}>
+                            {m.model_name}
+                          </option>
+                        ));
+                      }
+                      if (provider === "groq") {
+                        return (
+                          <>
+                            <option value="llama-3.3-70b-versatile">
+                              llama-3.3-70b-versatile (default)
+                            </option>
+                            <option value="llama-3.1-8b-instant">
+                              llama-3.1-8b-instant
+                            </option>
+                            <option value="openai/gpt-oss-120b">
+                              openai/gpt-oss-120b
+                            </option>
+                            <option value="openai/gpt-oss-20b">
+                              openai/gpt-oss-20b
+                            </option>
+                            <option value="qwen/qwen3.8-27b">
+                              qwen/qwen3.8-27b
+                            </option>
+                          </>
+                        );
+                      }
+                      return (
+                        <>
+                          <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                          <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                        </>
+                      );
+                    })()}
                   </select>
                 </label>
 

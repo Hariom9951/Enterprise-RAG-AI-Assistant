@@ -48,4 +48,3 @@ __all__ = [
     "GitHubOAuthService",
     "github_oauth_service",
 ]
-

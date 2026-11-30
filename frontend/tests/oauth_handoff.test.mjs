@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {
+  buildGitHubRedirectTarget,
+  deriveGitHubConnectionState,
+  isSafeGitHubAuthorizeUrl,
+} from "../src/lib/oauthUi.ts";
 
 // =============================================================================
 // Mock Browser Environment & Helpers
@@ -535,4 +540,180 @@ test("Storage hygiene: no OAuth parameters or tokens ever written to persistent 
   assert.equal(storage.getItem("state"), null);
   assert.equal(storage.getItem("super_secret_code_123"), null);
   assert.deepEqual(Object.keys(storage.store), ["rag_access_token", "rag_refresh_token"]);
+});
+
+
+// =============================================================================
+// Settings GitHub UI State, Connect, Disconnect & Reconnect Lifecycle Tests
+// =============================================================================
+
+
+test("GitHub UI state machine covers Not Connected, Connecting, Connected, Connection Failed, Disconnecting, and Expired", () => {
+  assert.equal(
+    deriveGitHubConnectionState({
+      connection: null,
+      connectingApp: false,
+      disconnectingProvider: null,
+      connectionFailed: false,
+    }),
+    "not_connected"
+  );
+
+  assert.equal(
+    deriveGitHubConnectionState({
+      connection: null,
+      connectingApp: true,
+      disconnectingProvider: null,
+      connectionFailed: false,
+    }),
+    "connecting"
+  );
+
+  assert.equal(
+    deriveGitHubConnectionState({
+      connection: { provider: "github", connection_status: "connected" },
+      connectingApp: false,
+      disconnectingProvider: null,
+      connectionFailed: false,
+    }),
+    "connected"
+  );
+
+  assert.equal(
+    deriveGitHubConnectionState({
+      connection: { provider: "github", connection_status: "connected" },
+      connectingApp: false,
+      disconnectingProvider: "github",
+      connectionFailed: false,
+    }),
+    "disconnecting"
+  );
+
+  assert.equal(
+    deriveGitHubConnectionState({
+      connection: { provider: "github", connection_status: "revoked" },
+      connectingApp: false,
+      disconnectingProvider: null,
+      connectionFailed: true,
+    }),
+    "connection_failed"
+  );
+
+  assert.equal(
+    deriveGitHubConnectionState({
+      connection: { provider: "github", connection_status: "expired" },
+      connectingApp: false,
+      disconnectingProvider: null,
+      connectionFailed: false,
+    }),
+    "expired"
+  );
+});
+
+
+test("buildGitHubRedirectTarget preserves active local or production origin without hardcoding localhost", () => {
+  assert.equal(buildGitHubRedirectTarget("http://localhost:3000"), "http://localhost:3000/settings");
+  assert.equal(
+    buildGitHubRedirectTarget("https://app.nexusai.example.com/"),
+    "https://app.nexusai.example.com/settings"
+  );
+  assert.equal(buildGitHubRedirectTarget(null), "/settings");
+});
+
+
+test("isSafeGitHubAuthorizeUrl accepts only HTTPS GitHub OAuth authorize URLs", () => {
+  assert.equal(
+    isSafeGitHubAuthorizeUrl(
+      "https://github.com/login/oauth/authorize?client_id=abc&state=xyz"
+    ),
+    true
+  );
+  assert.equal(isSafeGitHubAuthorizeUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeGitHubAuthorizeUrl("https://evil.example.com/login/oauth/authorize"), false);
+  assert.equal(isSafeGitHubAuthorizeUrl("http://github.com/login/oauth/authorize"), false);
+});
+
+
+test("Connect -> Error -> Disconnect -> Reconnect UI flow simulation passes origin redirect and never leaks secrets", async () => {
+  let state = {
+    connection: null,
+    connectingApp: false,
+    disconnectingProvider: null,
+    connectionFailed: false,
+  };
+  let navigatedTo = null;
+
+  // 1. Connect fails with missing server credentials (503) -> connection_failed
+  const simulateConnect = async (origin, oauthApiImpl) => {
+    state = { ...state, connectingApp: true, connectionFailed: false };
+    assert.equal(deriveGitHubConnectionState(state), "connecting");
+    try {
+      const target = buildGitHubRedirectTarget(origin);
+      const res = await oauthApiImpl.getAuthorizeUrl("github", target);
+      if (!isSafeGitHubAuthorizeUrl(res.authorization_url)) {
+        throw new Error("Invalid URL");
+      }
+      navigatedTo = res.authorization_url;
+    } catch {
+      state = { ...state, connectingApp: false, connectionFailed: true };
+    }
+  };
+
+  await simulateConnect("https://app.nexusai.example.com", {
+    getAuthorizeUrl: async () => {
+      throw new Error("GitHub client ID (GITHUB_CLIENT_ID) is not configured on this server.");
+    },
+  });
+  assert.equal(deriveGitHubConnectionState(state), "connection_failed");
+  assert.equal(navigatedTo, null);
+
+  // 2. Retry succeeds and redirects to GitHub consent URL
+  let sentRedirectUrl = null;
+  await simulateConnect("https://app.nexusai.example.com", {
+    getAuthorizeUrl: async (_provider, redirectUrl) => {
+      sentRedirectUrl = redirectUrl;
+      return {
+        authorization_url: "https://github.com/login/oauth/authorize?client_id=cid&state=st123",
+      };
+    },
+  });
+  assert.equal(sentRedirectUrl, "https://app.nexusai.example.com/settings");
+  assert.match(navigatedTo, /^https:\/\/github\.com\/login\/oauth\/authorize/);
+
+  // 3. Connected -> Disconnecting -> Not Connected
+  state = {
+    connection: { provider: "github", connection_status: "connected" },
+    connectingApp: false,
+    disconnectingProvider: null,
+    connectionFailed: false,
+  };
+  assert.equal(deriveGitHubConnectionState(state), "connected");
+
+  state = { ...state, disconnectingProvider: "github" };
+  assert.equal(deriveGitHubConnectionState(state), "disconnecting");
+
+  state = {
+    connection: { provider: "github", connection_status: "revoked" },
+    connectingApp: false,
+    disconnectingProvider: null,
+    connectionFailed: false,
+  };
+  assert.equal(deriveGitHubConnectionState(state), "not_connected");
+
+  // 4. Reconnect from revoked/expired returns to connecting then connected
+  await simulateConnect("http://localhost:3000", {
+    getAuthorizeUrl: async (_provider, redirectUrl) => {
+      assert.equal(redirectUrl, "http://localhost:3000/settings");
+      return {
+        authorization_url: "https://github.com/login/oauth/authorize?client_id=cid&state=st456",
+      };
+    },
+  });
+  state = {
+    connection: { provider: "github", connection_status: "connected" },
+    connectingApp: false,
+    disconnectingProvider: null,
+    connectionFailed: false,
+  };
+  assert.equal(deriveGitHubConnectionState(state), "connected");
 });

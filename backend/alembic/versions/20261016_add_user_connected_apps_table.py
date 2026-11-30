@@ -23,7 +23,10 @@ def upgrade() -> None:
     op.create_table(
         "user_connected_apps",
         sa.Column(
-            "id", sa.Uuid(), nullable=False, comment="Unique connection record identifier."
+            "id",
+            sa.Uuid(),
+            nullable=False,
+            comment="Unique connection record identifier.",
         ),
         sa.Column("user_id", sa.Uuid(), nullable=False, comment="Owner user UUID."),
         sa.Column(

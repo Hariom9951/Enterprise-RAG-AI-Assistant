@@ -23,6 +23,10 @@ from app.agents.agent_service import (
     AgentService,
     ToolCallRecord,
     _check_injection,
+    apply_github_routing_guard,
+    evaluate_github_failure_response,
+    is_terminal_provider_error,
+    sanitize_tool_parameters,
 )
 from app.agents.graph.state import AgentGraphState
 from app.agents.observability import (
@@ -41,7 +45,7 @@ from app.agents.observability import (
 from app.config.settings import settings
 from app.core.logging import logger
 from app.services.cache_service import cache_service
-from app.services.llm_providers import LLMProviderError
+from app.services.llm_providers import LLMProviderError, resolve_provider_and_model
 
 
 def get_llm_provider(*args: Any, **kwargs: Any) -> Any:
@@ -81,7 +85,6 @@ Rules:
 
 Context from knowledge base:
 {context}"""
-
 
 
 def _deterministic_reformulate(question: str, previous_query: str) -> str:
@@ -182,36 +185,60 @@ class AgentWorkflowBuilder:
                 llm = None
 
             if llm is not None:
-                tool_plan = await self.service._classify_intent(
+                try:
+                    tool_plan = await self.service._classify_intent(
+                        question=question,
+                        llm=llm,
+                        max_tool_calls=state.get("max_tool_calls", 5),
+                        top_k=state.get("top_k", 5),
+                        threshold=state.get("threshold", 0.0),
+                        provider_name=provider_name,
+                        model_name=model_name,
+                    )
+                except LLMProviderError as exc:
+                    if is_terminal_provider_error(exc):
+                        duration_ms = (time.perf_counter() - t0) * 1000
+                        on_node_completed(
+                            run_id=run_id,
+                            node_name="plan",
+                            duration_ms=duration_ms,
+                            outcome="failure",
+                        )
+                        return {
+                            "is_blocked": False,
+                            "success": False,
+                            "final_answer": exc.message,
+                            "raw_answer": exc.message,
+                            "error_message": exc.message,
+                            "next_action": "finalize",
+                            "tool_plan": [],
+                            "pending_tool_call": None,
+                            "call_count": 0,
+                            "tool_records": [],
+                        }
+                    tool_plan = apply_github_routing_guard(
+                        question=question,
+                        plan=None,
+                        top_k=state.get("top_k", 5),
+                        threshold=state.get("threshold", 0.0),
+                    )
+            else:
+                tool_plan = apply_github_routing_guard(
                     question=question,
-                    llm=llm,
-                    max_tool_calls=state.get("max_tool_calls", 5),
+                    plan=None,
                     top_k=state.get("top_k", 5),
                     threshold=state.get("threshold", 0.0),
                 )
-            else:
-                tool_plan = [
-                    {
-                        "tool_id": "semantic_search",
-                        "parameters": {
-                            "query": question,
-                            "top_k": state.get("top_k", 5),
-                            "threshold": state.get("threshold", 0.0),
-                        },
-                    }
-                ]
 
             first_call = (
                 tool_plan[0]
                 if tool_plan
-                else {
-                    "tool_id": "semantic_search",
-                    "parameters": {
-                        "query": question,
-                        "top_k": state.get("top_k", 5),
-                        "threshold": state.get("threshold", 0.0),
-                    },
-                }
+                else apply_github_routing_guard(
+                    question=question,
+                    plan=None,
+                    top_k=state.get("top_k", 5),
+                    threshold=state.get("threshold", 0.0),
+                )[0]
             )
             tool_id = first_call.get("tool_id", "semantic_search")
 
@@ -356,7 +383,7 @@ class AgentWorkflowBuilder:
             record = ToolCallRecord(
                 tool_id=tool_id,
                 tool_name=tool_name,
-                parameters=params,
+                parameters=sanitize_tool_parameters(params),
                 result=result,
                 retries=retries,
             )
@@ -476,7 +503,15 @@ class AgentWorkflowBuilder:
             ref_count = state.get("reformulation_count", 0)
             max_refs = state.get("max_reformulations", 1)
 
-            if evidence_sufficient:
+            tool_plan = state.get("tool_plan", [])
+            next_plan_idx = state.get("current_plan_index", 0) + 1
+            has_more_planned = next_plan_idx < len(tool_plan)
+
+            pending_next: dict[str, Any] | None = None
+            if has_more_planned and elapsed < budget and call_count < max_calls:
+                next_action = "execute_tool"
+                pending_next = tool_plan[next_plan_idx]
+            elif evidence_sufficient:
                 next_action = "answer"
             elif elapsed >= budget or call_count >= max_calls:
                 next_action = "answer"
@@ -501,11 +536,15 @@ class AgentWorkflowBuilder:
                 duration_ms=duration_ms,
                 outcome="success",
             )
-            return {
+            eval_result: dict[str, Any] = {
                 "evidence_sufficient": evidence_sufficient,
                 "evaluation_reason": evaluation_reason,
                 "next_action": next_action,
             }
+            if pending_next is not None:
+                eval_result["current_plan_index"] = next_plan_idx
+                eval_result["pending_tool_call"] = pending_next
+            return eval_result
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -611,11 +650,41 @@ class AgentWorkflowBuilder:
             user_id = state.get("user_id")
             question = state.get("question", "")
 
+            # Check for terminal GitHub-only tool failure (never fall back to documents)
+            gh_failed, gh_fail_answer, gh_fail_err = evaluate_github_failure_response(
+                question, records
+            )
+            if gh_failed and gh_fail_answer is not None:
+                res_err: dict[str, Any] = {
+                    "raw_answer": gh_fail_answer,
+                    "final_answer": gh_fail_answer,
+                    "reasoning_summary": None,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "retrieved_documents": [],
+                    "confidence_score": 0.0,
+                    "citations": [],
+                    "success": False,
+                    "error_message": gh_fail_err,
+                }
+                duration_ms = (time.perf_counter() - t0) * 1000
+                on_node_completed(
+                    run_id=run_id,
+                    node_name="answer",
+                    duration_ms=duration_ms,
+                    outcome="failure",
+                )
+                return res_err
+
             # Retrieve persistent memory evidence if user_id is present
-            memory_evidence = await self.service._retrieve_memory_evidence(
-                db=self.db,
-                user_id=user_id,
-                question=question,
+            memory_evidence = (
+                await self.service._retrieve_memory_evidence(
+                    db=self.db,
+                    user_id=user_id,
+                    question=question,
+                )
+                if user_id is not None
+                else []
             )
 
             # Collect retrieved documents & personal app evidence & memory evidence
@@ -987,8 +1056,13 @@ async def run_agent_graph(
         graph = create_agent_graph(service, db)
         final_state = await graph.ainvoke(initial_state)
 
-        actual_provider = provider_name or settings.llm_provider
-        actual_model = model_name
+        try:
+            actual_provider, actual_model = resolve_provider_and_model(
+                provider_name, model_name
+            )
+        except LLMProviderError:
+            actual_provider = provider_name or settings.llm_provider
+            actual_model = model_name or settings.gemini_model
 
         return AgentRunResult(
             run_id=active_run_id,

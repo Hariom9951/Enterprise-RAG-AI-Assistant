@@ -43,6 +43,7 @@ import datetime
 import json
 import platform
 import sys
+import tempfile
 import time
 import traceback
 import uuid
@@ -330,7 +331,7 @@ async def run_ingestion_suite(db: AsyncSession) -> dict[str, Any]:
         mime_type="text/plain",
         file_size=120,
         sha256_hash=f"sha256_{doc_id.hex}",
-        storage_path=f"/tmp/idemp_{doc_id}.txt",
+        storage_path=str(Path(tempfile.gettempdir()) / f"idemp_{doc_id}.txt"),
         processing_status="PROCESSED",
     )
     db.add(doc)

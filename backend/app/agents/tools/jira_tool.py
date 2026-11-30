@@ -18,14 +18,12 @@ Security Notes:
 from __future__ import annotations
 
 import re
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.base_tool import ParameterSpec, PermissionLevel, ToolResult
+from app.agents.base_tool import ParameterSpec, PermissionLevel
 from app.agents.tools.personal_app_base import (
     MAX_RESULTS_PER_CALL,
     PersonalAppBaseTool,
@@ -147,7 +145,9 @@ def _validate_jql(jql: str) -> None:
         raise ValueError("JQL query cannot be empty.")
 
     if len(jql) > 2000:
-        raise ValueError("JQL query exceeds the maximum permitted length of 2000 characters.")
+        raise ValueError(
+            "JQL query exceeds the maximum permitted length of 2000 characters."
+        )
 
     if _JQL_FORBIDDEN_PATTERN.search(jql):
         raise ValueError(

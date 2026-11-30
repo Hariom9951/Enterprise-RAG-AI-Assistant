@@ -5,9 +5,24 @@
  * Authorization header and handles token expiry.
  */
 
-import { clearTokens, getAccessToken } from "@/lib/auth";
+import {
+  clearTokens,
+  createAuthFetch,
+  getAccessToken,
+  getRefreshToken,
+  setTokens,
+} from "@/lib/auth";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+export const API_ORIGIN = API_BASE.replace(/\/api\/v\d+\/?$/, "");
+
+export function getBackendHostLabel(): string {
+  try {
+    return new URL(API_BASE).host;
+  } catch {
+    return API_ORIGIN || API_BASE;
+  }
+}
 
 // =============================================================================
 // Response Types
@@ -208,32 +223,29 @@ export { getApiErrorMessage } from "./apiErrors";
 // Request Helpers
 // =============================================================================
 
+export const authorizedFetch = createAuthFetch({
+  apiBase: API_BASE,
+  fetchImpl: (...args) => fetch(...args),
+  getAccessToken,
+  getRefreshToken,
+  setTokens,
+  clearTokens,
+  onAuthFailure: () => {
+    if (
+      typeof window !== "undefined" &&
+      window.location.pathname !== "/login" &&
+      window.location.pathname !== "/register"
+    ) {
+      window.location.href = "/login";
+    }
+  },
+});
+
 async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = getAccessToken();
-  const headers: Record<string, string> = {
-    ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
-    ...(options.headers as Record<string, string>),
-  };
-
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
-
-  if (response.status === 401) {
-    // Token expired — clear and redirect to login.
-    clearTokens();
-    if (typeof window !== "undefined") {
-      window.location.href = "/login";
-    }
-  }
+  const response = await authorizedFetch(path, options, true);
 
   // Handle empty or 204 No Content responses gracefully
   if (response.status === 204) {
@@ -349,10 +361,7 @@ export const documentsApi = {
 
   /** Get extracted document text and statistics. Returns null if 202 (still processing). */
   getText: async (id: string): Promise<ProcessedDocumentResponse | null> => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const response = await fetch(`${API_BASE}/documents/${id}/text`, { headers });
+    const response = await authorizedFetch(`/documents/${id}/text`, {}, false);
     if (response.status === 202) return null;  // still processing
     if (!response.ok) throw await response.json();
     return response.json() as Promise<ProcessedDocumentResponse>;
@@ -516,6 +525,23 @@ export interface RAGModelItem {
   is_default: boolean;
 }
 
+export interface LLMProviderModelSpec {
+  model_name: string;
+  supports_streaming: boolean;
+  supports_tool_calling: boolean;
+}
+
+export interface LLMProviderStatusItem {
+  provider: string;
+  display_name: string;
+  configured: boolean;
+  is_default: boolean;
+  default_model: string;
+  supports_streaming: boolean;
+  supports_tool_calling: boolean;
+  models: LLMProviderModelSpec[];
+}
+
 export const ragApi = {
   /** Execute global RAG query. */
   query: (params: RAGQueryRequest): Promise<RAGQueryResponse> =>
@@ -534,6 +560,10 @@ export const ragApi = {
   /** List available LLM models. */
   getModels: (): Promise<RAGModelItem[]> =>
     request<RAGModelItem[]>("/rag/models"),
+
+  /** List supported LLM providers with configuration status (no secrets). */
+  getProviders: (): Promise<LLMProviderStatusItem[]> =>
+    request<LLMProviderStatusItem[]>("/rag/providers"),
 
   /** Get user RAG statistics. */
   getStatistics: (): Promise<RAGStatisticsResponse> =>
@@ -610,20 +640,16 @@ export const chatApi = {
     }),
 
   /** Send message stream - returns raw HTTP response to iterate over readable stream */
-  sendMessageStream: async (sessionId: string, payload: ChatMessageRequest): Promise<Response> => {
-    const token = getAccessToken();
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
-    return fetch(`${API_BASE}/chat/session/${sessionId}/message`, {
+  sendMessageStream: async (
+    sessionId: string,
+    payload: ChatMessageRequest,
+    signal?: AbortSignal
+  ): Promise<Response> =>
+    authorizedFetch(`/chat/session/${sessionId}/message`, {
       method: "POST",
-      headers,
       body: JSON.stringify(payload),
-    });
-  },
+      signal,
+    }),
 };
 
 // =============================================================================
@@ -809,6 +835,24 @@ export const oauthApi = {
     request<OAuthDisconnectResponse>(`/oauth/${provider}/disconnect`, {
       method: "POST",
     }),
+};
+
+// =============================================================================
+// Health API
+// =============================================================================
+
+export interface HealthResponse {
+  status: string;
+  version?: string;
+}
+
+export const healthApi = {
+  /** Check backend health without triggering auth redirects on unauthenticated pages. */
+  check: async (): Promise<HealthResponse | null> => {
+    const res = await fetch(`${API_BASE}/health`);
+    if (!res.ok) return null;
+    return (await res.json()) as HealthResponse;
+  },
 };
 
 

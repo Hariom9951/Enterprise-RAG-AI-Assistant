@@ -32,7 +32,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
-    from app.models.user import User
+    pass
 
 VALID_MEMORY_TYPES: set[str] = {"preference", "fact", "goal", "context"}
 VALID_PROVENANCE_TYPES: set[str] = {"user_explicit", "agent_extracted", "system"}

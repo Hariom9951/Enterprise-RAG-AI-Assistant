@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.base_tool import BaseTool, ParameterSpec, PermissionLevel, ToolResult
-from app.models.chat_models import ChatMessage, ChatSession
+from app.models.chat_models import ChatSession
 
 
 class ConversationHistoryTool(BaseTool):

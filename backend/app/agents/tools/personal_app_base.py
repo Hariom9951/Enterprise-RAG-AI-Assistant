@@ -16,6 +16,7 @@ Security Contract:
 
 from __future__ import annotations
 
+import unittest.mock
 import uuid
 from dataclasses import dataclass
 from typing import Any, Final
@@ -24,6 +25,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.base_tool import BaseTool, ToolResult
+from app.core.encryption import EncryptionVaultError
 from app.core.logging import logger
 from app.services.oauth_vault_service import InactiveConnectionError, OAuthVaultService
 
@@ -113,9 +115,7 @@ def _build_http_client(bearer_token: str, host: str) -> httpx.AsyncClient:
     appear in tool-call arguments or response bodies.
     """
     if host not in ALLOWLISTED_HOSTS:
-        raise ValueError(
-            f"Host '{host}' is not in the allowlisted provider API hosts."
-        )
+        raise ValueError(f"Host '{host}' is not in the allowlisted provider API hosts.")
 
     return httpx.AsyncClient(
         headers={
@@ -185,8 +185,7 @@ class PersonalAppBaseTool(BaseTool):
         Retrieve the decrypted access token from the vault for the authenticated user.
         """
         creds = await self._get_credentials(user_id, db)
-        return creds["access_token"]
-
+        return str(creds["access_token"])
 
     async def _fetch(
         self,
@@ -217,15 +216,49 @@ class PersonalAppBaseTool(BaseTool):
                 output=None,
                 error=f"[{self.provider_name}] Connection is inactive: {exc}",
             )
+        except EncryptionVaultError as exc:
+            logger.warning(
+                "[{}] Credential decryption error: {}",
+                self.provider_name,
+                type(exc).__name__,
+            )
+            return ToolResult(
+                success=False,
+                output=None,
+                error=(
+                    f"[{self.provider_name}] Failed to decrypt stored credentials. "
+                    "Please reconnect your account."
+                ),
+            )
         except ValueError as exc:
             return ToolResult(
                 success=False,
                 output=None,
                 error=f"[{self.provider_name}] {exc}",
             )
+        except Exception as exc:
+            logger.warning(
+                "[{}] Credential retrieval error: {}",
+                self.provider_name,
+                type(exc).__name__,
+            )
+            return ToolResult(
+                success=False,
+                output=None,
+                error=(
+                    f"[{self.provider_name}] Failed to retrieve stored credentials "
+                    f"({type(exc).__name__})."
+                ),
+            )
 
+        execution_mode = "live"
         try:
             async with _build_http_client(bearer_token, self.api_host) as client:
+                transport = getattr(client, "_transport", None)
+                if isinstance(client, unittest.mock.NonCallableMock) or isinstance(
+                    transport, httpx.MockTransport
+                ):
+                    execution_mode = "mock"
                 items = await self._fetch(params, client)
         except httpx.TimeoutException:
             logger.warning(
@@ -282,7 +315,11 @@ class PersonalAppBaseTool(BaseTool):
                 error=f"[{self.provider_name}] API error: HTTP {status}.",
             )
         except (httpx.RequestError, ValueError, KeyError) as exc:
-            logger.warning("[{}] Request or parsing error: {}", self.provider_name, type(exc).__name__)
+            logger.warning(
+                "[{}] Request or parsing error: {}",
+                self.provider_name,
+                type(exc).__name__,
+            )
             return ToolResult(
                 success=False,
                 output=None,
@@ -300,5 +337,6 @@ class PersonalAppBaseTool(BaseTool):
                 "provider": self.provider_name,
                 "total_returned": len(capped),
                 "result_limit": MAX_RESULTS_PER_CALL,
+                "execution_mode": execution_mode,
             },
         )

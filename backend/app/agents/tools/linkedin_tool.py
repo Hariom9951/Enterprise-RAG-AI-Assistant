@@ -23,11 +23,9 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.base_tool import ParameterSpec, PermissionLevel, ToolResult
+from app.agents.base_tool import ParameterSpec, PermissionLevel
 from app.agents.tools.personal_app_base import (
-    MAX_RESULTS_PER_CALL,
     PersonalAppBaseTool,
     ProviderItem,
 )
@@ -92,9 +90,13 @@ class LinkedInProfileTool(PersonalAppBaseTool):
 
         if action == "import_content":
             raw_text = (params.get("manual_content") or "").strip()
-            label = (params.get("content_label") or "User-provided LinkedIn Content").strip()
+            label = (
+                params.get("content_label") or "User-provided LinkedIn Content"
+            ).strip()
             if not raw_text:
-                raise ValueError("manual_content is required when action='import_content'.")
+                raise ValueError(
+                    "manual_content is required when action='import_content'."
+                )
 
             retrieved_at = datetime.now(UTC).isoformat()
             return [
@@ -132,7 +134,11 @@ def _parse_linkedin_userinfo(data: dict[str, Any]) -> ProviderItem | None:
         email = data.get("email") or "not provided"
         email_verified = data.get("email_verified", False)
         locale_obj = data.get("locale") or {}
-        locale_str = f"{locale_obj.get('language', '')}_{locale_obj.get('country', '')}" if isinstance(locale_obj, dict) else str(locale_obj)
+        locale_str = (
+            f"{locale_obj.get('language', '')}_{locale_obj.get('country', '')}"
+            if isinstance(locale_obj, dict)
+            else str(locale_obj)
+        )
 
         excerpt = (
             f"Authorized LinkedIn Profile: {name} (Email: {email}, "
@@ -145,7 +151,9 @@ def _parse_linkedin_userinfo(data: dict[str, Any]) -> ProviderItem | None:
 
         # Only use a verified canonical profile URL provided directly by the API response.
         # Do not guess or generate a generic directory stub like 'https://www.linkedin.com/in/'.
-        canonical_url = data.get("profile") or data.get("canonical_url") or data.get("url")
+        canonical_url = (
+            data.get("profile") or data.get("canonical_url") or data.get("url")
+        )
         source_url: str | None = None
         if canonical_url and isinstance(canonical_url, str):
             clean_url = canonical_url.strip()

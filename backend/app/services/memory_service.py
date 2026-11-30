@@ -28,17 +28,20 @@ Concurrency Strategy & Limitations:
 
 from __future__ import annotations
 
+import re
 import uuid
-from typing import Any
 
 from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException, BadRequestException, ConflictException, NotFoundException
-import re
-
+from app.core.exceptions import (
+    AppException,
+    BadRequestException,
+    ConflictException,
+    NotFoundException,
+)
 from app.models.user_memory import UserMemory
 from app.schemas.user_memory import (
     ExplicitMemoryResult,
@@ -62,28 +65,187 @@ def normalize_memory_content(content: str) -> str:
 
 
 _RETRIEVAL_STOP_WORDS: set[str] = {
-    "a", "about", "above", "after", "again", "against", "all", "am", "an",
-    "and", "any", "are", "aren't", "as", "at", "be", "because", "been",
-    "before", "being", "below", "between", "both", "but", "by", "can",
-    "can't", "cannot", "could", "couldn't", "did", "didn't", "do", "does",
-    "doesn't", "doing", "don't", "down", "during", "each", "few", "for",
-    "from", "further", "had", "hadn't", "has", "hasn't", "have", "haven't",
-    "having", "he", "he'd", "he'll", "he's", "her", "here", "here's", "hers",
-    "herself", "him", "himself", "his", "how", "how's", "i", "i'd", "i'll",
-    "i'm", "i've", "if", "in", "into", "is", "isn't", "it", "it's", "its",
-    "itself", "let's", "me", "more", "most", "mustn't", "my", "myself",
-    "no", "nor", "not", "of", "off", "on", "once", "only", "or", "other",
-    "ought", "our", "ours", "ourselves", "out", "over", "own", "same",
-    "shan't", "she", "she'd", "she'll", "she's", "should", "shouldn't", "so",
-    "some", "such", "than", "that", "that's", "the", "their", "theirs",
-    "them", "themselves", "then", "there", "there's", "these", "they",
-    "they'd", "they'll", "they're", "they've", "this", "those", "through",
-    "to", "too", "under", "until", "up", "very", "was", "wasn't", "we",
-    "we'd", "we'll", "we're", "we've", "were", "weren't", "what", "what's",
-    "when", "when's", "where", "where's", "which", "while", "who", "who's",
-    "whom", "why", "why's", "with", "won't", "would", "wouldn't", "you",
-    "you'd", "you'll", "you're", "you've", "your", "yours", "yourself",
-    "yourselves", "tell", "please", "want", "like", "know", "give"
+    "a",
+    "about",
+    "above",
+    "after",
+    "again",
+    "against",
+    "all",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "aren't",
+    "as",
+    "at",
+    "be",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "between",
+    "both",
+    "but",
+    "by",
+    "can",
+    "can't",
+    "cannot",
+    "could",
+    "couldn't",
+    "did",
+    "didn't",
+    "do",
+    "does",
+    "doesn't",
+    "doing",
+    "don't",
+    "down",
+    "during",
+    "each",
+    "few",
+    "for",
+    "from",
+    "further",
+    "had",
+    "hadn't",
+    "has",
+    "hasn't",
+    "have",
+    "haven't",
+    "having",
+    "he",
+    "he'd",
+    "he'll",
+    "he's",
+    "her",
+    "here",
+    "here's",
+    "hers",
+    "herself",
+    "him",
+    "himself",
+    "his",
+    "how",
+    "how's",
+    "i",
+    "i'd",
+    "i'll",
+    "i'm",
+    "i've",
+    "if",
+    "in",
+    "into",
+    "is",
+    "isn't",
+    "it",
+    "it's",
+    "its",
+    "itself",
+    "let's",
+    "me",
+    "more",
+    "most",
+    "mustn't",
+    "my",
+    "myself",
+    "no",
+    "nor",
+    "not",
+    "of",
+    "off",
+    "on",
+    "once",
+    "only",
+    "or",
+    "other",
+    "ought",
+    "our",
+    "ours",
+    "ourselves",
+    "out",
+    "over",
+    "own",
+    "same",
+    "shan't",
+    "she",
+    "she'd",
+    "she'll",
+    "she's",
+    "should",
+    "shouldn't",
+    "so",
+    "some",
+    "such",
+    "than",
+    "that",
+    "that's",
+    "the",
+    "their",
+    "theirs",
+    "them",
+    "themselves",
+    "then",
+    "there",
+    "there's",
+    "these",
+    "they",
+    "they'd",
+    "they'll",
+    "they're",
+    "they've",
+    "this",
+    "those",
+    "through",
+    "to",
+    "too",
+    "under",
+    "until",
+    "up",
+    "very",
+    "was",
+    "wasn't",
+    "we",
+    "we'd",
+    "we'll",
+    "we're",
+    "we've",
+    "were",
+    "weren't",
+    "what",
+    "what's",
+    "when",
+    "when's",
+    "where",
+    "where's",
+    "which",
+    "while",
+    "who",
+    "who's",
+    "whom",
+    "why",
+    "why's",
+    "with",
+    "won't",
+    "would",
+    "wouldn't",
+    "you",
+    "you'd",
+    "you'll",
+    "you're",
+    "you've",
+    "your",
+    "yours",
+    "yourself",
+    "yourselves",
+    "tell",
+    "please",
+    "want",
+    "like",
+    "know",
+    "give",
 }
 
 
@@ -91,11 +253,11 @@ def _estimate_memory_tokens(text: str) -> int:
     """Estimate token count using tiktoken if available, else conservative ratio."""
     try:
         import tiktoken
+
         enc = tiktoken.get_encoding("cl100k_base")
         return len(enc.encode(text))
     except Exception:
         return max(1, len(text) // 4)
-
 
 
 class MemoryService:
@@ -128,7 +290,11 @@ class MemoryService:
             ExplicitMemoryResult with outcome status, created memory, or conflict details.
         """
         # 1. Parse and validate memory type
-        type_str = memory_type.value if isinstance(memory_type, MemoryType) else str(memory_type).strip().lower()
+        type_str = (
+            memory_type.value
+            if isinstance(memory_type, MemoryType)
+            else str(memory_type).strip().lower()
+        )
         valid_types = {t.value for t in MemoryType}
         if type_str not in valid_types:
             err_msg = f"Unsupported memory type '{type_str}'. Allowed: {', '.join(sorted(valid_types))}."
@@ -146,7 +312,11 @@ class MemoryService:
             raw_err = str(val_err)
             if "transcript" in raw_err.lower():
                 status = MemoryCreationStatus.REJECTED_TRANSCRIPT
-            elif "personal identifier" in raw_err.lower() or "card" in raw_err.lower() or "national id" in raw_err.lower():
+            elif (
+                "personal identifier" in raw_err.lower()
+                or "card" in raw_err.lower()
+                or "national id" in raw_err.lower()
+            ):
                 status = MemoryCreationStatus.REJECTED_PRIVACY
             elif "credential" in raw_err.lower() or "secret" in raw_err.lower():
                 status = MemoryCreationStatus.REJECTED_SECRET
@@ -154,7 +324,7 @@ class MemoryService:
                 status = MemoryCreationStatus.INVALID_CONTENT
 
             if raise_on_error:
-                raise BadRequestException(message=raw_err)
+                raise BadRequestException(message=raw_err) from val_err
             return ExplicitMemoryResult(status=status, error_message=raw_err)
 
         target_norm = normalize_memory_content(cleaned_content)
@@ -164,7 +334,9 @@ class MemoryService:
             bind = db.get_bind()
             if bind is not None and getattr(bind.dialect, "name", "") == "postgresql":
                 lock_key = f"user_memory:{user_id}:{type_str}"
-                await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(lock_key))))
+                await db.execute(
+                    select(func.pg_advisory_xact_lock(func.hashtext(lock_key)))
+                )
 
             # 4. Duplicate detection in user + memory_type scope
             stmt = select(UserMemory).where(
@@ -177,13 +349,14 @@ class MemoryService:
 
             for mem in existing:
                 if normalize_memory_content(mem.content) == target_norm:
-                    dup_msg = (
-                        f"An active memory with identical content already exists under type '{type_str}'."
-                    )
+                    dup_msg = f"An active memory with identical content already exists under type '{type_str}'."
                     if raise_on_error:
                         raise ConflictException(
                             message=dup_msg,
-                            detail={"conflicting_memory_id": str(mem.id), "memory_type": type_str},
+                            detail={
+                                "conflicting_memory_id": str(mem.id),
+                                "memory_type": type_str,
+                            },
                         )
                     return ExplicitMemoryResult(
                         status=MemoryCreationStatus.DUPLICATE,
@@ -222,7 +395,7 @@ class MemoryService:
                 memory=response_dto,
             )
             # Attach private ORM reference for internal callers
-            setattr(result_dto, "_raw_memory", memory)
+            result_dto._raw_memory = memory  # type: ignore[attr-defined]
             return result_dto
 
         except (ConflictException, BadRequestException):
@@ -252,9 +425,15 @@ class MemoryService:
             memory_type=data.memory_type,
             raise_on_error=True,
         )
-        raw_mem = getattr(result, "_raw_memory", None)
+        raw_mem: UserMemory | None = getattr(result, "_raw_memory", None)
         if raw_mem is not None:
             return raw_mem
+
+        if result.memory is None:
+            raise AppException(
+                message="Memory creation did not return a valid memory record.",
+                status_code=500,
+            )
 
         # Fallback query if raw memory not attached
         stmt = select(UserMemory).where(UserMemory.id == result.memory.id)
@@ -391,7 +570,10 @@ class MemoryService:
                 if normalize_memory_content(other.content) == target_norm:
                     raise ConflictException(
                         message=f"An active memory with this content already exists under type '{target_type}'.",
-                        detail={"conflicting_memory_id": str(other.id), "memory_type": target_type},
+                        detail={
+                            "conflicting_memory_id": str(other.id),
+                            "memory_type": target_type,
+                        },
                     )
 
             memory.content = target_content
@@ -482,16 +664,16 @@ class MemoryService:
         if not cleaned_q:
             raise BadRequestException(message="Search query cannot be empty.")
         if len(cleaned_q) > 200:
-            raise BadRequestException(message="Search query cannot exceed 200 characters.")
+            raise BadRequestException(
+                message="Search query cannot exceed 200 characters."
+            )
 
         capped_limit = max(1, min(limit, 5))
 
         try:
             # Escape SQL LIKE wildcard characters for literal matching
             escaped_q = (
-                cleaned_q.replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
+                cleaned_q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             )
 
             stmt = (
@@ -526,6 +708,29 @@ class MemoryService:
             ) from exc
 
     @staticmethod
+    def _score_memory_candidate(
+        mem: UserMemory,
+        keywords: set[str],
+        has_preference_intent: bool,
+    ) -> float:
+        """Compute keyword and preference-intent relevance score for a single memory."""
+        if not mem.content or not mem.content.strip():
+            return 0.0
+
+        norm_text = normalize_memory_content(mem.content)
+        mem_tokens = set(re.findall(r"\b[a-zA-Z0-9_\-\.]{2,}\b", norm_text))
+
+        score = len(keywords.intersection(mem_tokens)) * 2.0
+        for kw in keywords:
+            if kw in norm_text and kw not in mem_tokens:
+                score += 1.0
+
+        if has_preference_intent and mem.memory_type in ("preference", "goal"):
+            score += 1.5
+
+        return score
+
+    @staticmethod
     async def retrieve_relevant_memories(
         db: AsyncSession,
         user_id: uuid.UUID,
@@ -558,8 +763,18 @@ class MemoryService:
         keywords = {w for w in words if w not in _RETRIEVAL_STOP_WORDS and len(w) >= 3}
 
         preference_intent_words = {
-            "preference", "preferences", "prefer", "style", "formatting",
-            "setting", "settings", "profile", "goal", "goals", "habit", "background"
+            "preference",
+            "preferences",
+            "prefer",
+            "style",
+            "formatting",
+            "setting",
+            "settings",
+            "profile",
+            "goal",
+            "goals",
+            "habit",
+            "background",
         }
         has_preference_intent = bool(set(words).intersection(preference_intent_words))
 
@@ -573,32 +788,14 @@ class MemoryService:
             )
             result = await db.execute(stmt)
             candidates = list(result.scalars().all())
-
             if not candidates:
                 return []
 
             scored_candidates: list[tuple[float, UserMemory]] = []
             for mem in candidates:
-                if not mem.content or not mem.content.strip():
-                    continue
-
-                norm_text = normalize_memory_content(mem.content)
-                mem_tokens = set(re.findall(r"\b[a-zA-Z0-9_\-\.]{2,}\b", norm_text))
-
-                score = 0.0
-                # Exact token overlap
-                token_matches = len(keywords.intersection(mem_tokens))
-                score += token_matches * 2.0
-
-                # Substring matching for compound keywords (e.g. 'python3', 'darkmode')
-                for kw in keywords:
-                    if kw in norm_text and kw not in mem_tokens:
-                        score += 1.0
-
-                # Memory type boost if the question explicitly refers to preferences or goals
-                if has_preference_intent and mem.memory_type in ("preference", "goal"):
-                    score += 1.5
-
+                score = MemoryService._score_memory_candidate(
+                    mem, keywords, has_preference_intent
+                )
                 if score > 0.0:
                     scored_candidates.append((score, mem))
 
@@ -615,11 +812,11 @@ class MemoryService:
             for _score, mem in scored_candidates:
                 if len(selected) >= max_count:
                     break
-                mem_tokens = _estimate_memory_tokens(mem.content) + 15
-                if current_tokens + mem_tokens > max_tokens:
+                estimated_tokens = _estimate_memory_tokens(mem.content) + 15
+                if current_tokens + estimated_tokens > max_tokens:
                     break
                 selected.append(mem)
-                current_tokens += mem_tokens
+                current_tokens += estimated_tokens
 
             logger.info(
                 "Retrieved relevant memories for agent context",
@@ -633,10 +830,9 @@ class MemoryService:
             )
             return selected
 
-        except SQLAlchemyError as exc:
+        except SQLAlchemyError:
             logger.exception("Database error while retrieving relevant memories")
             return []
         except Exception as exc:
             logger.warning(f"Unexpected error in memory retrieval: {exc}")
             return []
-

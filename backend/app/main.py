@@ -65,13 +65,46 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         f"| LogFormat={settings.log_format} | Workers={settings.workers}"
     )
 
-    if settings.gemini_api_key:
+    if settings.is_gemini_configured():
         logger.info("[CONFIG] Google Gemini API Key is configured and detected.")
     else:
         logger.warning(
             "[CONFIG] Google Gemini API Key is NOT configured. "
-            "RAG and chat endpoints will fail until GEMINI_API_KEY is set "
-            "(use Hugging Face Spaces Secrets UI)."
+            "Gemini RAG and chat calls will fail until GEMINI_API_KEY is set."
+        )
+
+    if settings.is_groq_configured():
+        logger.info(
+            f"[CONFIG] Groq API Key is configured and detected (default_model={settings.groq_model})."
+        )
+    else:
+        logger.info(
+            "[CONFIG] Groq API Key is not configured; Groq provider will remain unavailable until GROQ_API_KEY is set."
+        )
+
+    if settings.github_client_id and settings.github_client_secret:
+        cb_url = settings.get_oauth_callback_url("github")
+        logger.info(f"[CONFIG] GitHub OAuth configured (callback_url={cb_url}).")
+        if not (
+            settings.encryption_master_key and settings.encryption_master_key.strip()
+        ):
+            logger.warning(
+                "[CONFIG] ENCRYPTION_MASTER_KEY is not set; OAuth token storage will fail until configured."
+            )
+    else:
+        logger.warning(
+            "[CONFIG] GitHub OAuth is NOT configured (missing GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET). "
+            "GitHub OAuth endpoints will return 503 until configured."
+        )
+
+    if settings.google_client_id and settings.google_client_secret:
+        gd_cb_url = settings.get_oauth_callback_url("google_drive")
+        logger.info(
+            f"[CONFIG] Google Drive OAuth configured (callback_url={gd_cb_url})."
+        )
+    else:
+        logger.info(
+            "[CONFIG] Google Drive OAuth is not configured (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)."
         )
 
     # Phase 2: Verify database connectivity.
@@ -108,7 +141,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Phase 2: Dispose the database connection pool.
     await dispose_engine()
 
-    # Phase 3: Close Redis connection pool here.
+    # Phase 3: Gracefully close shared Redis connection pools.
+    from app.services.cache_service import cache_service
+    from app.services.oauth_state_service import oauth_state_service
+    from app.services.token_revocation_service import token_revocation_service
+
+    for svc in (cache_service, token_revocation_service, oauth_state_service):
+        client = getattr(svc, "_redis", None)
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
     logger.info("[OK] Application shutdown complete.")
 

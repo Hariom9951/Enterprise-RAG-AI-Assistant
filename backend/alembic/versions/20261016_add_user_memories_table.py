@@ -136,19 +136,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(
-        op.f("ix_user_memories_user_type"), table_name="user_memories"
-    )
-    op.drop_index(
-        op.f("ix_user_memories_user_active"), table_name="user_memories"
-    )
-    op.drop_index(
-        op.f("ix_user_memories_is_active"), table_name="user_memories"
-    )
-    op.drop_index(
-        op.f("ix_user_memories_memory_type"), table_name="user_memories"
-    )
-    op.drop_index(
-        op.f("ix_user_memories_user_id"), table_name="user_memories"
-    )
+    op.drop_index(op.f("ix_user_memories_user_type"), table_name="user_memories")
+    op.drop_index(op.f("ix_user_memories_user_active"), table_name="user_memories")
+    op.drop_index(op.f("ix_user_memories_is_active"), table_name="user_memories")
+    op.drop_index(op.f("ix_user_memories_memory_type"), table_name="user_memories")
+    op.drop_index(op.f("ix_user_memories_user_id"), table_name="user_memories")
     op.drop_table("user_memories")

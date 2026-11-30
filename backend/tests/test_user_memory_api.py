@@ -8,22 +8,15 @@ deduplication, search, and validation constraints.
 from __future__ import annotations
 
 import uuid
-from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.user_memory import UserMemory
 from app.schemas.user_memory import (
     MemoryType,
-    UserMemoryCreate,
-    UserMemoryUpdate,
-    validate_safe_memory_content,
 )
-from app.services.memory_service import MemoryService, normalize_memory_content
-
-
+from app.services.memory_service import MemoryService
 
 # =============================================================================
 # Helper Utilities
@@ -127,7 +120,9 @@ async def test_memory_lifecycle(client: AsyncClient) -> None:
         f"/api/v1/memories/{memory_id}", json=update_payload, headers=headers
     )
     assert patch_resp.status_code == 200
-    assert patch_resp.json()["content"] == "I prefer strict python type hints with mypy."
+    assert (
+        patch_resp.json()["content"] == "I prefer strict python type hints with mypy."
+    )
 
     # 4. Soft Delete Memory
     del_resp = await client.delete(f"/api/v1/memories/{memory_id}", headers=headers)
@@ -465,7 +460,9 @@ async def test_pagination_and_type_filtering(client: AsyncClient) -> None:
         )
 
     # Filter by preference
-    res_pref = await client.get("/api/v1/memories?memory_type=preference", headers=headers)
+    res_pref = await client.get(
+        "/api/v1/memories?memory_type=preference", headers=headers
+    )
     assert res_pref.status_code == 200
     pref_data = res_pref.json()
     assert pref_data["total"] == 3
@@ -646,7 +643,10 @@ async def test_rejected_content_not_persisted_and_conflict_preserved(
     # 2. Attempt invalid / duplicate / credential creations
     await client.post(
         "/api/v1/memories",
-        json={"content": "  ORIGINAL GOAL: finish migration review  ", "memory_type": "goal"},
+        json={
+            "content": "  ORIGINAL GOAL: finish migration review  ",
+            "memory_type": "goal",
+        },
         headers=headers,
     )
     await client.post(
@@ -669,4 +669,3 @@ async def test_rejected_content_not_persisted_and_conflict_preserved(
     assert items[0]["id"] == initial_id
     # Existing content was NOT modified or corrupted by duplicate conflict attempts
     assert items[0]["content"] == "Original goal: finish migration review"
-

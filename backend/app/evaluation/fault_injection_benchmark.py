@@ -18,9 +18,11 @@ Design Guarantees & Constraints:
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -252,7 +254,7 @@ async def benchmark_authorization_boundary_enforcement(
         mime_type="text/plain",
         file_size=100,
         sha256_hash=f"sha_{doc_id.hex}",
-        storage_path="/tmp/secret.txt",
+        storage_path=str(Path(tempfile.gettempdir()) / f"secret_{doc_id}.txt"),
         processing_status="COMPLETED",
     )
     db_session.add(doc)

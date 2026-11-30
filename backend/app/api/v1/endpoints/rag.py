@@ -16,6 +16,7 @@ from app.db.session import get_db
 from app.dependencies import get_current_active_user
 from app.models.user import User
 from app.schemas.rag import (
+    LLMProviderStatusItem,
     RAGModelItem,
     RAGQueryRequest,
     RAGQueryResponse,
@@ -23,6 +24,11 @@ from app.schemas.rag import (
 )
 from app.schemas.search import SearchFilters
 from app.services import document_service
+from app.services.llm_providers import (
+    LLMProviderError,
+    get_groq_models_catalog,
+    get_provider_catalog,
+)
 from app.services.rag_service import RAGService
 
 router = APIRouter()
@@ -54,6 +60,11 @@ async def global_rag_query(
             model_name=payload.model,
         )
         return RAGQueryResponse.model_validate(results)
+    except LLMProviderError as lpe:
+        raise HTTPException(
+            status_code=lpe.status_code or status.HTTP_502_BAD_GATEWAY,
+            detail=lpe.message,
+        ) from lpe
     except Exception as e:
         logger_msg = f"RAG Query Failed: {e!s}"
         from app.core.logging import logger
@@ -61,7 +72,7 @@ async def global_rag_query(
         logger.error(logger_msg)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate RAG answer: {e!s}",
+            detail="Failed to generate RAG answer. Please try again later.",
         ) from e
 
 
@@ -98,6 +109,11 @@ async def document_scoped_rag_query(
             model_name=payload.model,
         )
         return RAGQueryResponse.model_validate(results)
+    except LLMProviderError as lpe:
+        raise HTTPException(
+            status_code=lpe.status_code or status.HTTP_502_BAD_GATEWAY,
+            detail=lpe.message,
+        ) from lpe
     except Exception as e:
         logger_msg = f"Document-Scoped RAG Query Failed: {e!s}"
         from app.core.logging import logger
@@ -105,7 +121,7 @@ async def document_scoped_rag_query(
         logger.error(logger_msg)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate document RAG answer: {e!s}",
+            detail="Failed to generate document RAG answer. Please try again later.",
         ) from e
 
 
@@ -114,18 +130,45 @@ async def document_scoped_rag_query(
     response_model=list[RAGModelItem],
     status_code=status.HTTP_200_OK,
     summary="List available LLM models.",
-    description="Returns metadata of all active LLM provider options.",
+    description="Returns metadata of all active configured LLM provider options.",
 )
 async def list_models(
     current_user: User = Depends(get_current_active_user),
 ) -> list[RAGModelItem]:
-    return [
+    default_prov = (settings.llm_provider or "gemini").strip().lower()
+    items = [
         RAGModelItem(
             provider="GEMINI",
             model_name=settings.gemini_model,
-            is_default=True,
-        ),
+            is_default=(default_prov == "gemini"),
+        )
     ]
+    if settings.is_groq_configured():
+        for groq_spec in get_groq_models_catalog():
+            m_name = str(groq_spec["model_name"])
+            items.append(
+                RAGModelItem(
+                    provider="GROQ",
+                    model_name=m_name,
+                    is_default=(
+                        default_prov == "groq" and m_name == settings.groq_model
+                    ),
+                )
+            )
+    return items
+
+
+@router.get(
+    "/providers",
+    response_model=list[LLMProviderStatusItem],
+    status_code=status.HTTP_200_OK,
+    summary="List LLM providers and configuration status.",
+    description="Returns safe readiness status and supported models for Gemini and Groq without secrets.",
+)
+async def list_providers(
+    current_user: User = Depends(get_current_active_user),
+) -> list[LLMProviderStatusItem]:
+    return [LLMProviderStatusItem.model_validate(p) for p in get_provider_catalog()]
 
 
 @router.get(

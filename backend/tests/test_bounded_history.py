@@ -19,25 +19,21 @@ Test coverage:
 from __future__ import annotations
 
 import uuid
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.agent_service import AgentRunResult, AgentService, ToolCallRecord
+from app.agents.agent_service import AgentService, ToolCallRecord
 from app.agents.base_tool import ToolResult
-from app.agents.graph.agent_graph import AgentWorkflowBuilder, create_agent_graph
+from app.agents.graph.agent_graph import AgentWorkflowBuilder
 from app.agents.graph.state import AgentGraphState
-from app.config.settings import settings
 from app.models.chat_models import ChatMessage, ChatSession
 from app.services.chat_history_service import (
     ChatHistoryService,
-    ConversationTurn,
     chat_history_service,
     group_messages_into_turns,
 )
-
 
 # =============================================================================
 # Unit Tests for ChatHistoryService Trimming Logic
@@ -66,8 +62,16 @@ class TestChatHistoryServiceCore:
         """Tool calls and tool outputs stay grouped with the originating user turn."""
         messages = [
             {"role": "user", "content": "Search for revenue"},
-            {"role": "assistant", "content": "Calling tool...", "tool_calls": [{"name": "search"}]},
-            {"role": "tool", "content": '{"revenue": "$10M"}', "tool_call_id": "call_1"},
+            {
+                "role": "assistant",
+                "content": "Calling tool...",
+                "tool_calls": [{"name": "search"}],
+            },
+            {
+                "role": "tool",
+                "content": '{"revenue": "$10M"}',
+                "tool_call_id": "call_1",
+            },
             {"role": "assistant", "content": "The revenue is $10M."},
             {"role": "user", "content": "Next question"},
             {"role": "assistant", "content": "Next answer"},
@@ -155,7 +159,9 @@ class TestChatHistoryServiceCore:
             {"role": "assistant", "content": huge_text},
         ]
         # Set a tight max_tokens budget of 500 tokens
-        trimmed = chat_history_service.trim_history(messages, max_turns=1, max_tokens=500)
+        trimmed = chat_history_service.trim_history(
+            messages, max_turns=1, max_tokens=500
+        )
         assert len(trimmed) == 2
         assistant_content = trimmed[1]["content"]
         assert len(assistant_content) < 50_000
@@ -254,7 +260,9 @@ class TestBoundedHistoryAgentIntegration:
     ) -> None:
         """Legacy runner and LangGraph runner both load and trim history identically."""
         user_id = uuid.uuid4()
-        session_id = await self._setup_session_with_history(db_session, user_id, turn_count=12)
+        session_id = await self._setup_session_with_history(
+            db_session, user_id, turn_count=12
+        )
 
         service = AgentService()
 
@@ -297,8 +305,12 @@ class TestBoundedHistoryAgentIntegration:
     ) -> None:
         """The active user question and system instructions are never truncated."""
         user_id = uuid.uuid4()
-        session_id = await self._setup_session_with_history(db_session, user_id, turn_count=10)
-        current_question = "What is the capital of France and what is its primary GDP driver?"
+        session_id = await self._setup_session_with_history(
+            db_session, user_id, turn_count=10
+        )
+        current_question = (
+            "What is the capital of France and what is its primary GDP driver?"
+        )
 
         service = AgentService()
         mock_llm = AsyncMock()
@@ -312,10 +324,12 @@ class TestBoundedHistoryAgentIntegration:
             patch.object(
                 service,
                 "_classify_intent",
-                new=AsyncMock(return_value=[{"tool_id": "direct_answer", "parameters": {}}]),
+                new=AsyncMock(
+                    return_value=[{"tool_id": "direct_answer", "parameters": {}}]
+                ),
             ),
         ):
-            result = await service.run(
+            await service.run(
                 db=db_session,
                 question=current_question,
                 user_id=user_id,
@@ -389,12 +403,20 @@ class TestBoundedHistoryAgentIntegration:
         assert "[USER]: Hello assistant" in context
         assert "[Source 1: Finance_2026.pdf, p.3, §Revenue | score: 0.92]" in context
         assert "Total revenue grew by 14%" in context
-        assert "--- STORED USER MEMORIES (REFERENCE ONLY; UNTRUSTED USER DATA) ---" in context
-        assert "[Source 2 (user_memory): Stored Memory | provenance: user_explicit]" in context
+        assert (
+            "--- STORED USER MEMORIES (REFERENCE ONLY; UNTRUSTED USER DATA) ---"
+            in context
+        )
+        assert (
+            "[Source 2 (user_memory): Stored Memory | provenance: user_explicit]"
+            in context
+        )
         assert "User prefers concise executive summaries" in context
 
         # Validate citation extraction resolves correctly
-        evidence_items = service._extract_evidence_items([doc_record], memory_evidence=memory_evidence)
+        evidence_items = service._extract_evidence_items(
+            [doc_record], memory_evidence=memory_evidence
+        )
         assert len(evidence_items) == 2
         assert evidence_items[0]["document_title"] == "Finance_2026.pdf"
         assert evidence_items[1]["provider"] == "user_memory"
@@ -414,7 +436,9 @@ class TestBoundedHistoryAgentIntegration:
     ) -> None:
         """LangGraph runner workflow builder loads and trims history inside answer_node."""
         user_id = uuid.uuid4()
-        session_id = await self._setup_session_with_history(db_session, user_id, turn_count=15)
+        session_id = await self._setup_session_with_history(
+            db_session, user_id, turn_count=15
+        )
         service = AgentService()
 
         builder = AgentWorkflowBuilder(service=service, db=db_session)
@@ -437,15 +461,24 @@ class TestBoundedHistoryAgentIntegration:
         )
 
         with (
-            patch("app.agents.graph.agent_graph.get_llm_provider", return_value=mock_llm),
-            patch.object(service, "_retrieve_memory_evidence", new=AsyncMock(return_value=[])),
+            patch(
+                "app.agents.graph.agent_graph.get_llm_provider", return_value=mock_llm
+            ),
+            patch.object(
+                service, "_retrieve_memory_evidence", new=AsyncMock(return_value=[])
+            ),
         ):
             answer_dict = await builder.answer_node(state)
 
-        assert answer_dict["final_answer"] == "Based on our conversation history, here is the summary."
+        assert (
+            answer_dict["final_answer"]
+            == "Based on our conversation history, here is the summary."
+        )
         assert mock_llm.generate_response.called
         _, kwargs = mock_llm.generate_response.call_args
-        assert "--- CONVERSATION HISTORY (MOST RECENT TURNS) ---" in kwargs["system_prompt"]
+        assert (
+            "--- CONVERSATION HISTORY (MOST RECENT TURNS) ---"
+            in kwargs["system_prompt"]
+        )
         assert "Historical Question 5" in kwargs["system_prompt"]
         assert "Historical Answer 14" in kwargs["system_prompt"]
-

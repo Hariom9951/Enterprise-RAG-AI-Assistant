@@ -75,5 +75,5 @@ EXPOSE ${PORT}
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=5 \
     CMD curl -f http://localhost:${PORT:-7860}/api/v1/health || exit 1
 
-# Default command — can be overridden in docker-compose.yml or HF Spaces.
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1"]
+# Default command — respects PORT/WORKERS and forwarded proxy headers behind reverse proxies.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers ${WORKERS:-1} --proxy-headers"]

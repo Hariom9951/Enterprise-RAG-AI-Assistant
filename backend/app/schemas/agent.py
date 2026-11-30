@@ -54,6 +54,7 @@ class AgentToolCallResponse(BaseModel):
     retries: int = 0
     error: str | None = None
     result_summary: str | None = None  # Short preview of output
+    execution_mode: str | None = None  # "live" or "mock" when known
 
 
 class AgentChatResponse(BaseModel):

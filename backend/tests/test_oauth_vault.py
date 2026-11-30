@@ -848,4 +848,3 @@ async def test_unsupported_and_inactive_providers_rejected(
                 provider=inactive,
                 access_token="any-token",
             )
-

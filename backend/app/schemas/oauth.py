@@ -81,9 +81,7 @@ class OAuthDisconnectResponse(BaseModel):
 class OAuthAuthorizeResponse(BaseModel):
     """Response returned when initiating an OAuth flow."""
 
-    authorization_url: str = Field(
-        description="Third-party OAuth authorization URL."
-    )
+    authorization_url: str = Field(description="Third-party OAuth authorization URL.")
     provider: str = Field(description="Target OAuth provider.")
     state: str = Field(description="Opaque CSRF state token.")
 
@@ -96,9 +94,7 @@ class OAuthCallbackResponse(BaseModel):
     )
     provider: str = Field(description="Target OAuth provider.")
     message: str = Field(description="Human-readable result summary.")
-    redirect_url: str = Field(
-        description="Safe frontend redirect destination."
-    )
+    redirect_url: str = Field(description="Safe frontend redirect destination.")
 
 
 class OAuthCallbackRequest(BaseModel):
@@ -106,4 +102,3 @@ class OAuthCallbackRequest(BaseModel):
 
     code: str = Field(min_length=1, description="OAuth authorization code.")
     state: str = Field(min_length=16, description="OAuth state parameter.")
-

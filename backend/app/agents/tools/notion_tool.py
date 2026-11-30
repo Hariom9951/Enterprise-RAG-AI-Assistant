@@ -17,14 +17,12 @@ Security Notes:
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.base_tool import ParameterSpec, PermissionLevel, ToolResult
+from app.agents.base_tool import ParameterSpec, PermissionLevel
 from app.agents.tools.personal_app_base import (
     MAX_RESULTS_PER_CALL,
     PersonalAppBaseTool,

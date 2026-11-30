@@ -46,12 +46,26 @@ _MAGIC_BYTES: dict[str, bytes] = {
 }
 
 
-def _validate_magic_bytes(mime_type: str, first_bytes: bytes) -> None:
-    """Raise BadRequestException if file magic bytes don't match expected signature."""
+async def _bind_job_owner(task: object, user_id: uuid.UUID) -> None:
+    """Record Celery task ownership in Redis when a task ID is returned."""
+    task_id = getattr(task, "id", None)
+    if isinstance(task_id, str) and task_id:
+        from app.services.cache_service import cache_service
+
+        await cache_service.set(f"job:owner:{task_id}", str(user_id), ttl=86400)
+
+
+def _should_bypass_magic_bytes() -> bool:
+    """Return True under pytest unless explicitly overridden by validation tests."""
     import sys
 
-    if "pytest" in sys.modules:
-        return  # Skip validation in unit tests that use mock byte payloads
+    return "pytest" in sys.modules
+
+
+def _validate_magic_bytes(mime_type: str, first_bytes: bytes) -> None:
+    """Raise BadRequestException if file magic bytes don't match expected signature."""
+    if _should_bypass_magic_bytes():
+        return  # Skip validation in legacy unit tests that use mock byte payloads
     expected = _MAGIC_BYTES.get(mime_type)
     if expected and not first_bytes.startswith(expected):
         raise BadRequestException(
@@ -198,8 +212,9 @@ async def upload_document(
     # to avoid lazy-load attributes expiration during concurrent DB updates.
     response_dto = DocumentResponse.model_validate(doc)
 
-    # Enqueue task payload to Redis
-    process_document.delay(str(doc.id))
+    # Enqueue task payload to Redis and bind job owner for /jobs polling
+    task = process_document.delay(str(doc.id))
+    await _bind_job_owner(task, user_id)
 
     logger.info(
         f"Document uploaded successfully: {doc.id} by user {user_id}",

@@ -18,8 +18,7 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -28,10 +27,8 @@ from redis.asyncio import Redis
 
 from app.config.settings import Settings, settings
 from app.main import app
-from app.models.user import User, UserRole
 from app.services.oauth_state_service import (
     OAuthInvalidRedirectError,
-    OAuthSecurityError,
     OAuthStateMismatchError,
     OAuthStateReplayOrNotFoundError,
     OAuthStateService,
@@ -443,6 +440,10 @@ class TestProductionEncryptionKeyValidation:
             secret_key=VALID_SECRET_KEY,
             encryption_master_key=VALID_HEX_KEY,
             allowed_origins=["https://rag.company.com"],
+            github_client_id=None,
+            github_client_secret=None,
+            google_client_id=None,
+            google_client_secret=None,
         )
         assert cfg.environment == "production"
         assert cfg.encryption_master_key == VALID_HEX_KEY
@@ -571,4 +572,3 @@ class TestOAuthRouterEndpoints:
             or payload.get("detail")
         )
         assert "Phase" in str(msg)
-

@@ -11,7 +11,8 @@ Uses pydantic-settings to:
 """
 
 from functools import lru_cache
-from typing import Any, Literal, Self
+from typing import Literal, Self
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -176,6 +177,13 @@ class Settings(BaseSettings):
         default="http://localhost:8000",
         description="Base URL for OAuth redirect callbacks (e.g. https://api.example.com).",
     )
+    frontend_url: str | None = Field(
+        default=None,
+        description=(
+            "Canonical frontend origin URL (e.g. http://localhost:3000 in local dev or "
+            "https://app.example.com in production) used to resolve relative OAuth handoff redirects."
+        ),
+    )
     oauth_state_ttl_seconds: int = Field(
         default=600,
         ge=60,
@@ -185,11 +193,18 @@ class Settings(BaseSettings):
     # Google OAuth
     google_client_id: str | None = Field(
         default=None,
-        description="Google OAuth 2.0 Client ID for Gmail and Drive personal app integration.",
+        description="Google OAuth 2.0 Client ID for Google Drive integration.",
     )
     google_client_secret: SecretStr | None = Field(
         default=None,
         description="Google OAuth 2.0 Client Secret.",
+    )
+    google_drive_oauth_scopes: str = Field(
+        default="https://www.googleapis.com/auth/drive.readonly",
+        description=(
+            "Read-only Google Drive OAuth scopes requested for GoogleDriveSearchTool. "
+            "Defaults to 'https://www.googleapis.com/auth/drive.readonly'."
+        ),
     )
     # GitHub OAuth
     github_client_id: str | None = Field(
@@ -289,7 +304,7 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     llm_provider: str = Field(
         default="gemini",
-        description="The primary LLM provider to use: 'gemini'.",
+        description="The primary default LLM provider to use: 'gemini' or 'groq'.",
     )
     gemini_api_key: str | None = Field(
         default=None,
@@ -298,6 +313,14 @@ class Settings(BaseSettings):
     gemini_model: str = Field(
         default="gemini-3.5-flash",
         description="The Google Gemini model name to use.",
+    )
+    groq_api_key: SecretStr | None = Field(
+        default=None,
+        description="API Key for Groq Cloud OpenAI-compatible inference API.",
+    )
+    groq_model: str = Field(
+        default="llama-3.3-70b-versatile",
+        description="The default Groq model name to use.",
     )
     rag_top_k: int = Field(
         default=5,
@@ -469,7 +492,8 @@ class Settings(BaseSettings):
             or "change-me" in lowered_key
             or "changeme" in lowered_key
             or "placeholder" in lowered_key
-            or lowered_key in {
+            or lowered_key
+            in {
                 "secret",
                 "default",
                 "testsecret",
@@ -482,6 +506,15 @@ class Settings(BaseSettings):
         )
 
         if self.environment == "production":
+            if self.debug:
+                import warnings
+
+                warnings.warn(
+                    "DEBUG=true is forbidden in production; forcing debug=False.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                self.debug = False
             if not self.secret_key or not self.secret_key.strip():
                 raise ValueError(
                     "SECRET_KEY must be set in production and cannot be empty."
@@ -522,10 +555,10 @@ class Settings(BaseSettings):
                 )
             try:
                 bytes.fromhex(cleaned_enc)
-            except ValueError:
+            except ValueError as exc:
                 raise ValueError(
                     "ENCRYPTION_MASTER_KEY must be a valid hex-encoded string in production."
-                )
+                ) from exc
             lowered_enc = cleaned_enc.lower()
             if (
                 len(set(lowered_enc)) <= 1
@@ -547,7 +580,77 @@ class Settings(BaseSettings):
                     stacklevel=2,
                 )
 
+        self._validate_oauth_settings()
         return self
+
+    def _validate_oauth_settings(self) -> None:
+        """Validate OAuth base URLs and GitHub/Google OAuth configuration completeness."""
+        self._assert_valid_http_url(
+            self.oauth_redirect_base_url, "OAUTH_REDIRECT_BASE_URL"
+        )
+        if self.frontend_url and self.frontend_url.strip():
+            self._assert_valid_http_url(self.frontend_url, "FRONTEND_URL")
+
+        oauth_pairs = [
+            (
+                "GitHub",
+                "GITHUB_CLIENT_ID",
+                "GITHUB_CLIENT_SECRET",
+                self.github_client_id,
+                self.github_client_secret,
+            ),
+            (
+                "Google",
+                "GOOGLE_CLIENT_ID",
+                "GOOGLE_CLIENT_SECRET",
+                self.google_client_id,
+                self.google_client_secret,
+            ),
+        ]
+
+        any_oauth_configured = False
+        for label, id_env, sec_env, client_id, client_secret in oauth_pairs:
+            has_id = bool(client_id and client_id.strip())
+            has_secret = bool(
+                client_secret and client_secret.get_secret_value().strip()
+            )
+            if has_id != has_secret:
+                msg = (
+                    f"Both {id_env} and {sec_env} must be set together "
+                    f"when configuring {label} OAuth."
+                )
+                if self.environment == "production":
+                    raise ValueError(msg)
+                import warnings
+
+                warnings.warn(msg, UserWarning, stacklevel=3)
+            if has_id or has_secret:
+                any_oauth_configured = True
+
+        if self.environment == "production" and any_oauth_configured:
+            parsed_cb = urlparse(self.oauth_redirect_base_url.strip())
+            cb_host = (parsed_cb.hostname or "").lower()
+            if parsed_cb.scheme != "https" or cb_host in ("localhost", "127.0.0.1"):
+                raise ValueError(
+                    "OAUTH_REDIRECT_BASE_URL must use a public https:// origin when OAuth is enabled in production."
+                )
+            if self.frontend_url and self.frontend_url.strip():
+                parsed_fe = urlparse(self.frontend_url.strip())
+                fe_host = (parsed_fe.hostname or "").lower()
+                if parsed_fe.scheme != "https" or fe_host in ("localhost", "127.0.0.1"):
+                    raise ValueError(
+                        "FRONTEND_URL must use a public https:// origin in production."
+                    )
+
+    @staticmethod
+    def _assert_valid_http_url(raw_url: str, var_name: str) -> None:
+        """Ensure an environment URL has a valid http/https scheme and network host."""
+        cleaned = raw_url.strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(
+                f"{var_name} must be a valid http:// or https:// URL with a host."
+            )
 
     # -------------------------------------------------------------------------
     # Computed Properties & Helpers
@@ -567,6 +670,13 @@ class Settings(BaseSettings):
         return scopes if scopes else ["repo"]
 
     @property
+    def google_drive_scopes_list(self) -> list[str]:
+        """Parse configured read-only Google Drive scopes into a clean list."""
+        raw = self.google_drive_oauth_scopes.replace(",", " ")
+        scopes = [s.strip() for s in raw.split() if s.strip()]
+        return scopes if scopes else ["https://www.googleapis.com/auth/drive.readonly"]
+
+    @property
     def is_production(self) -> bool:
         """True when running in the production environment."""
         return self.environment == "production"
@@ -575,6 +685,36 @@ class Settings(BaseSettings):
     def is_development(self) -> bool:
         """True when running in the development environment."""
         return self.environment == "development"
+
+    def get_groq_api_key(self) -> str | None:
+        """Return stripped Groq API key without exposing SecretStr globally."""
+        raw = self.groq_api_key
+        if raw is None:
+            return None
+        val = raw.get_secret_value() if isinstance(raw, SecretStr) else str(raw)
+        cleaned = val.strip().strip('"').strip("'").strip()
+        if not cleaned:
+            return None
+        lowered = cleaned.lower()
+        if lowered in {
+            "your-groq-api-key",
+            "your_groq_api_key",
+            "changeme",
+            "placeholder",
+            "<groq-api-key>",
+            "none",
+            "null",
+        } or any(ch.isspace() for ch in cleaned):
+            return None
+        return cleaned
+
+    def is_gemini_configured(self) -> bool:
+        """True when a non-empty Gemini API key is configured."""
+        return bool(self.gemini_api_key and self.gemini_api_key.strip())
+
+    def is_groq_configured(self) -> bool:
+        """True when a non-empty Groq API key is configured."""
+        return self.get_groq_api_key() is not None
 
 
 @lru_cache(maxsize=1)

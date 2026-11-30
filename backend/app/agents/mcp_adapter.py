@@ -31,10 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.base_tool import PermissionLevel, ToolResult
 from app.agents.registry import ToolRegistry
-from app.agents.tools.personal_app_base import MAX_RESULTS_PER_CALL, REQUEST_TIMEOUT_SECONDS
+from app.agents.tools.personal_app_base import (
+    MAX_RESULTS_PER_CALL,
+)
 from app.core.logging import logger
 from app.models.user import User
-
 
 # =============================================================================
 # MCP-Compatible Tool Descriptor
@@ -79,7 +80,12 @@ def _from_mcp_result(result: ToolResult) -> dict[str, Any]:
     """
     if not result.success:
         return {
-            "content": [{"type": "text", "text": f"Error: {result.error or 'Tool execution failed.'}"}],
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Error: {result.error or 'Tool execution failed.'}",
+                }
+            ],
             "isError": True,
         }
 
@@ -113,7 +119,6 @@ MCP_TOOL_ALLOWLIST: frozenset[str] = frozenset(
         "linkedin_profile",
     }
 )
-
 
 
 class MCPAdapter:
@@ -176,7 +181,10 @@ class MCPAdapter:
         """
         # Allowlist check
         if tool_name not in MCP_TOOL_ALLOWLIST:
-            logger.warning("[MCPAdapter] Rejected tool call for non-allowlisted tool: {}", tool_name)
+            logger.warning(
+                "[MCPAdapter] Rejected tool call for non-allowlisted tool: {}",
+                tool_name,
+            )
             return {
                 "content": [
                     {
@@ -192,7 +200,12 @@ class MCPAdapter:
             tool = self._registry.get(tool_name)
         except KeyError:
             return {
-                "content": [{"type": "text", "text": f"Error: Tool '{tool_name}' is not registered."}],
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Error: Tool '{tool_name}' is not registered.",
+                    }
+                ],
                 "isError": True,
             }
 
@@ -200,7 +213,12 @@ class MCPAdapter:
         if tool.permission_level == PermissionLevel.ADMIN:
             logger.warning("[MCPAdapter] Blocked admin tool via MCP: {}", tool_name)
             return {
-                "content": [{"type": "text", "text": f"Error: Tool '{tool_name}' is not available via MCP."}],
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Error: Tool '{tool_name}' is not available via MCP.",
+                    }
+                ],
                 "isError": True,
             }
 
@@ -209,13 +227,18 @@ class MCPAdapter:
             validated_args = tool.validate_params(arguments)
         except ValueError as exc:
             return {
-                "content": [{"type": "text", "text": f"Error: Invalid parameters — {exc}"}],
+                "content": [
+                    {"type": "text", "text": f"Error: Invalid parameters — {exc}"}
+                ],
                 "isError": True,
             }
 
         # Enforce max_results cap on any result-count parameter
         for count_param in ("max_results", "top_k"):
-            if count_param in validated_args and validated_args[count_param] is not None:
+            if (
+                count_param in validated_args
+                and validated_args[count_param] is not None
+            ):
                 validated_args[count_param] = min(
                     int(validated_args[count_param]), MAX_RESULTS_PER_CALL
                 )

@@ -14,7 +14,13 @@ import {
   ArrowRight
 } from "lucide-react";
 import { isAuthenticated, clearTokens, getRefreshToken } from "@/lib/auth";
-import { authApi } from "@/lib/api";
+import {
+  API_BASE,
+  API_ORIGIN,
+  authApi,
+  getBackendHostLabel,
+  healthApi,
+} from "@/lib/api";
 
 // =============================================================================
 // Feature Cards Data (Preserved)
@@ -87,9 +93,8 @@ export default function HomeClient() {
     const init = async () => {
       setAuthStatus(isAuthenticated());
       try {
-        const res = await fetch("http://localhost:8000/api/v1/health");
-        if (res.ok) {
-          const data = await res.json();
+        const data = await healthApi.check();
+        if (data) {
           setHealthStatus("healthy");
           setBackendVersion(data.version || "0.2.0");
         } else {
@@ -287,7 +292,7 @@ export default function HomeClient() {
             </>
           )}
           <span className="text-white/25">·</span>
-          <span className="text-white/40 font-mono">localhost:8000</span>
+          <span className="text-white/40 font-mono">{getBackendHostLabel()}</span>
         </div>
 
         {/* Primary & Secondary CTA Buttons */}
@@ -304,7 +309,7 @@ export default function HomeClient() {
           </Link>
           
           <a
-            href="http://localhost:8000/docs"
+            href={`${API_ORIGIN}/docs`}
             target="_blank"
             rel="noopener noreferrer"
             id="btn-api-docs"
@@ -472,7 +477,7 @@ export default function HomeClient() {
           </div>
           <div className="flex gap-6">
             <a
-              href="http://localhost:8000/docs"
+              href={`${API_ORIGIN}/docs`}
               target="_blank"
               rel="noopener noreferrer"
               className="text-white/30 hover:text-white/60 text-xs transition-colors"
@@ -480,18 +485,12 @@ export default function HomeClient() {
               API Docs
             </a>
             <a
-              href="http://localhost:8000/api/v1/health"
+              href={`${API_BASE}/health`}
               target="_blank"
               rel="noopener noreferrer"
               className="text-white/30 hover:text-white/60 text-xs transition-colors"
             >
               Health
-            </a>
-            <a
-              href="/docs"
-              className="text-white/30 hover:text-white/60 text-xs transition-colors"
-            >
-              Docs
             </a>
           </div>
         </div>

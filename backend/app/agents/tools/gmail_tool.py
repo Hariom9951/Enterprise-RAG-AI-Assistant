@@ -19,16 +19,12 @@ Security Notes:
 
 from __future__ import annotations
 
-import base64
-import email
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.base_tool import ParameterSpec, PermissionLevel, ToolResult
+from app.agents.base_tool import ParameterSpec, PermissionLevel
 from app.agents.tools.personal_app_base import (
     MAX_RESULTS_PER_CALL,
     PersonalAppBaseTool,
@@ -114,15 +110,25 @@ class GmailSearchTool(PersonalAppBaseTool):
             try:
                 detail_resp = await client.get(
                     _GET_ENDPOINT.format(message_id=msg_id),
-                    params={"format": "metadata", "metadataHeaders": ["Subject", "From", "Date"]},
+                    params={
+                        "format": "metadata",
+                        "metadataHeaders": ["Subject", "From", "Date"],
+                    },
                 )
                 detail_resp.raise_for_status()
                 detail = detail_resp.json()
                 item = _parse_gmail_message(detail)
                 if item:
                     items.append(item)
-            except (httpx.HTTPStatusError, httpx.RequestError, KeyError, ValueError) as exc:
-                logger.warning("[gmail] Failed to fetch message {}: {}", msg_id, type(exc).__name__)
+            except (
+                httpx.HTTPStatusError,
+                httpx.RequestError,
+                KeyError,
+                ValueError,
+            ) as exc:
+                logger.warning(
+                    "[gmail] Failed to fetch message {}: {}", msg_id, type(exc).__name__
+                )
                 continue
 
         return items
@@ -163,7 +169,9 @@ def _parse_gmail_message(detail: dict[str, Any]) -> ProviderItem | None:
             source_id=msg_id,
             title=subject,
             excerpt=excerpt,
-            source_url=f"https://mail.google.com/mail/#inbox/{thread_id}" if thread_id else None,
+            source_url=f"https://mail.google.com/mail/#inbox/{thread_id}"
+            if thread_id
+            else None,
             retrieved_at=retrieved_at,
             extra_metadata={
                 "sender": sender,

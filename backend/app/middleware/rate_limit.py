@@ -112,8 +112,22 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
         self._redis: Redis | None = None
 
     def _get_redis(self) -> Redis:
-        if self._redis is None:
+        import asyncio
+
+        current_loop = None
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+
+        pool_loop = getattr(
+            getattr(self._redis, "connection_pool", None), "_loop", None
+        )
+        if self._redis is None or (
+            current_loop and pool_loop and pool_loop is not current_loop
+        ):
             self._redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        assert self._redis is not None
         return self._redis
 
     async def dispatch(
@@ -128,18 +142,27 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_ip = get_client_ip(request, settings.trusted_proxies)
+        is_auth_route = any(
+            auth_path in path
+            for auth_path in ("/auth/login", "/auth/register", "/auth/refresh")
+        )
+        bucket = "auth" if is_auth_route else "api"
+        limit = (
+            min(settings.rate_limit_requests_per_minute, 20)
+            if is_auth_route
+            else settings.rate_limit_requests_per_minute
+        )
 
         try:
             r = self._get_redis()
             current_minute = int(time.time() / 60)
-            key = f"rate_limit:{client_ip}:{current_minute}"
+            key = f"rate_limit:{bucket}:{client_ip}:{current_minute}"
 
             requests_count = await r.incr(key)
             if requests_count == 1:
                 # Expire key after 60 seconds
                 await r.expire(key, 60)
 
-            limit = settings.rate_limit_requests_per_minute
             if requests_count > limit:
                 logger.warning(
                     f"[RateLimit] Rate limit exceeded for IP {client_ip}",

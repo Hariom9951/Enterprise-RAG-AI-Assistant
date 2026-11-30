@@ -142,5 +142,3 @@ _default_registry.register(LinkedInProfileTool())
 def get_registry() -> ToolRegistry:
     """Return the application-wide default tool registry."""
     return _default_registry
-
-

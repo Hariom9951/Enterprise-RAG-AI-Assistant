@@ -25,20 +25,26 @@ from app.services.llm_providers import (
     LLMProviderError,
     LLMQuotaExhaustedError,
     get_llm_provider,
+    resolve_provider_and_model,
 )
-from app.services.rag_service import RAGService
+from app.services.rag_service import NO_CONTEXT_ABSTENTION_MESSAGE, RAGService
 from app.services.retrieval_service import RetrievalService
 
 
 def _build_citations_payload(included_chunks: list[Any]) -> list[dict[str, Any]]:
     citations = []
     for _idx, (chunk, doc, score, c_idx) in enumerate(included_chunks):
+        doc_title = (
+            getattr(doc, "original_filename", None)
+            or getattr(doc, "stored_filename", None)
+            or "Untitled Document"
+        )
         citations.append(
             {
                 "citation_index": c_idx,
                 "chunk_id": str(chunk.id),
                 "document_id": str(doc.id),
-                "document_title": doc.original_filename,
+                "document_title": doc_title,
                 "page_number": chunk.page_number,
                 "section_title": chunk.section_title,
                 "score": float(score),
@@ -46,6 +52,14 @@ def _build_citations_payload(included_chunks: list[Any]) -> list[dict[str, Any]]
             }
         )
     return citations
+
+
+def _format_sse_error_event(message: str) -> str:
+    """Format single-line SSE error frame so embedded newlines cannot corrupt framing."""
+    single_line = (
+        " ".join(message.splitlines()).strip() or "Unexpected streaming error."
+    )
+    return f"event: error\ndata: {single_line}\n\n"
 
 
 def _is_quota_exhausted_exception(exc: Exception) -> bool:
@@ -229,7 +243,7 @@ class ChatService:
         # 2. Persist User Message
         user_msg = await self.add_message(db, session_id, "user", question)
 
-        # 3. Context Retrieval
+        # 3. Context Retrieval & Reranking
         start_retrieval = time.perf_counter()
         try:
             candidates = await self.retrieval_service.search_semantic(
@@ -239,22 +253,25 @@ class ChatService:
                 top_k=top_k * 2 if use_reranker else top_k,
                 threshold=threshold or 0.0,
             )
+
+            # Apply reranking
+            if use_reranker and candidates:
+                candidates = self.rag_service.reranker.rerank(question, candidates)[
+                    :top_k
+                ]
+
+            # Token budgeted context assembly
+            context_str, included_chunks = self.rag_service._assemble_context(
+                candidates, max_tokens=settings.rag_max_context_tokens
+            )
+            citations = _build_citations_payload(included_chunks)
         except Exception as e:
-            yield f"event: error\ndata: Retrieval failed: {e!s}\n\n"
+            yield _format_sse_error_event(f"Retrieval failed: {e!s}")
             return
 
-        # Apply reranking
-        if use_reranker and candidates:
-            candidates = self.rag_service.reranker.rerank(question, candidates)[:top_k]
-
-        # Token budgeted context assembly
-        context_str, included_chunks = self.rag_service._assemble_context(
-            candidates, max_tokens=settings.rag_max_context_tokens
-        )
         retrieval_ms = int((time.perf_counter() - start_retrieval) * 1000)
 
         # Format citations payload list and yield first
-        citations = _build_citations_payload(included_chunks)
         yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
 
         # 4. Fetch Message history for context memory budgeting
@@ -274,6 +291,37 @@ class ChatService:
             past_messages, style="chat"
         )
 
+        # Clean no-context abstention when neither document chunks nor conversation history exist
+        if not included_chunks and not past_messages:
+            abstention_msg = NO_CONTEXT_ABSTENTION_MESSAGE
+            yield f"event: token\ndata: {json.dumps(abstention_msg)}\n\n"
+
+            tokens_log = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            total_ms = int((time.perf_counter() - start_total) * 1000)
+            latency_log = {
+                "total_ms": total_ms,
+                "retrieval_ms": retrieval_ms,
+                "llm_ms": 0,
+            }
+            asst_msg = await self.add_message(
+                db,
+                session_id,
+                "assistant",
+                abstention_msg,
+                citations=[],
+                tokens=tokens_log,
+                latency=latency_log,
+            )
+            done_payload = {
+                "message_id": str(asst_msg.id),
+                "session_id": str(session_id),
+                "latency": latency_log,
+                "tokens": tokens_log,
+                "quota_exhausted": False,
+            }
+            yield f"event: done\ndata: {json.dumps(done_payload)}\n\n"
+            return
+
         # 5. Prompt assembly
         system_prompt = (
             "You are a helpful, professional Enterprise AI assistant. "
@@ -291,8 +339,7 @@ class ChatService:
         user_prompt += f"--- Current Question ---\nUser: {question}"
 
         # 6. Stream LLM answer
-        prov_name = "gemini"
-        mod_name = model_name or settings.gemini_model
+        prov_name = (provider_name or settings.llm_provider or "gemini").strip().lower()
         temp = temperature if temperature is not None else settings.rag_temperature
         max_out = (
             max_tokens if max_tokens is not None else settings.rag_max_output_tokens
@@ -301,7 +348,9 @@ class ChatService:
         start_llm = time.perf_counter()
         full_answer_list = []
         is_quota_error = False
+        quota_error_msg = GEMINI_QUOTA_EXHAUSTED_MESSAGE
         try:
+            prov_name, mod_name = resolve_provider_and_model(provider_name, model_name)
             provider = get_llm_provider(prov_name, model=mod_name)
             async for token in provider.generate_response_stream(
                 system_prompt, user_prompt, temperature=temp, max_tokens=max_out
@@ -311,26 +360,40 @@ class ChatService:
         except Exception as e:
             if _is_quota_exhausted_exception(e):
                 is_quota_error = True
+                if isinstance(e, LLMProviderError) and e.message:
+                    quota_error_msg = e.message
             else:
                 err_text = (
                     e.message
                     if isinstance(e, LLMProviderError)
                     else f"LLM Streaming generation failed: {e!s}"
                 )
-                yield f"event: error\ndata: {err_text}\n\n"
+                yield _format_sse_error_event(err_text)
                 return
 
         llm_ms = int((time.perf_counter() - start_llm) * 1000)
 
         if is_quota_error:
-            full_answer = GEMINI_QUOTA_EXHAUSTED_MESSAGE
-            yield f"event: error\ndata: {GEMINI_QUOTA_EXHAUSTED_MESSAGE}\n\n"
+            full_answer = quota_error_msg
+            yield _format_sse_error_event(quota_error_msg)
         else:
             full_answer = "".join(full_answer_list)
+            if not full_answer.strip():
+                provider_label = "Groq" if prov_name == "groq" else "Google Gemini"
+                yield _format_sse_error_event(
+                    f"{provider_label} returned an empty response. Please verify the selected model and try again."
+                )
+                return
 
         # 7. Aggregate Token Billing & latency details and persist assistant message
-        prompt_tok = self._count_tokens(system_prompt) + self._count_tokens(user_prompt)
-        comp_tok = 0 if is_quota_error else self._count_tokens(full_answer)
+        if is_quota_error:
+            prompt_tok = 0
+            comp_tok = 0
+        else:
+            prompt_tok = self._count_tokens(system_prompt) + self._count_tokens(
+                user_prompt
+            )
+            comp_tok = self._count_tokens(full_answer)
         tokens_log = {
             "prompt_tokens": prompt_tok,
             "completion_tokens": comp_tok,

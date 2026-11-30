@@ -79,9 +79,8 @@ def sanitize_query_params(query: str | QueryParams | None) -> str | None:
             key_clean = key.strip()
             key_lower = key_clean.lower()
 
-            is_sensitive = (
-                key_lower in SENSITIVE_QUERY_PARAMS
-                or key_lower.endswith(("_token", "_secret", "_key", "_password"))
+            is_sensitive = key_lower in SENSITIVE_QUERY_PARAMS or key_lower.endswith(
+                ("_token", "_secret", "_key", "_password")
             )
 
             if is_sensitive:

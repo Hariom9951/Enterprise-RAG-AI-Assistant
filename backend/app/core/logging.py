@@ -139,10 +139,13 @@ def setup_logging(
         ),  # Disable variable values dump in production json logs
     )
 
-    # File sinks (optional).
-    if file_path:
+    # File sinks (optional — disabled under pytest and PID-scoped on Windows
+    # to avoid multi-process PermissionError [WinError 32] during rotation).
+    enable_file_sinks = bool(file_path) and "pytest" not in sys.modules
+    if enable_file_sinks:
         log_dir = os.path.dirname(file_path) or "logs"
         os.makedirs(log_dir, exist_ok=True)
+        pid_suffix = f".{os.getpid()}" if sys.platform == "win32" else ""
 
         common_kwargs = {
             "level": level,
@@ -157,29 +160,37 @@ def setup_logging(
 
         # 1. Application log
         logger.add(  # type: ignore[call-overload]
-            os.path.join(log_dir, "app.log"), filter=app_log_filter, **common_kwargs
+            os.path.join(log_dir, f"app{pid_suffix}.log"),
+            filter=app_log_filter,
+            **common_kwargs,
         )
 
         # 2. API logs
         logger.add(  # type: ignore[call-overload]
-            os.path.join(log_dir, "api.log"), filter=api_log_filter, **common_kwargs
+            os.path.join(log_dir, f"api{pid_suffix}.log"),
+            filter=api_log_filter,
+            **common_kwargs,
         )
 
         # 3. Celery Worker logs
         logger.add(  # type: ignore[call-overload]
-            os.path.join(log_dir, "worker.log"),
+            os.path.join(log_dir, f"worker{pid_suffix}.log"),
             filter=worker_log_filter,
             **common_kwargs,
         )
 
         # 4. Error logs
         logger.add(  # type: ignore[call-overload]
-            os.path.join(log_dir, "error.log"), filter=error_log_filter, **common_kwargs
+            os.path.join(log_dir, f"error{pid_suffix}.log"),
+            filter=error_log_filter,
+            **common_kwargs,
         )
 
         # 5. Audit logs
         logger.add(  # type: ignore[call-overload]
-            os.path.join(log_dir, "audit.log"), filter=audit_log_filter, **common_kwargs
+            os.path.join(log_dir, f"audit{pid_suffix}.log"),
+            filter=audit_log_filter,
+            **common_kwargs,
         )
 
     # Intercept standard-library logging.

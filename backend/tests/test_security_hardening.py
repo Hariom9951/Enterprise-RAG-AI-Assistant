@@ -9,8 +9,8 @@ Validates targeted security fixes:
 
 from __future__ import annotations
 
-import io
 import os
+
 import pytest
 from loguru import logger
 from pydantic import ValidationError
@@ -25,7 +25,6 @@ from app.middleware.logging_middleware import (
     sanitize_query_params,
 )
 from app.middleware.rate_limit import (
-    RateLimitingMiddleware,
     get_client_ip,
     is_ip_in_trusted_proxies,
 )
@@ -140,6 +139,10 @@ class TestProductionSecretKeyValidation:
             environment="production",
             secret_key=valid_key,
             allowed_origins=["https://rag.company.com"],
+            github_client_id=None,
+            github_client_secret=None,
+            google_client_id=None,
+            google_client_secret=None,
         )
         assert cfg.environment == "production"
         assert cfg.is_production is True
@@ -147,7 +150,9 @@ class TestProductionSecretKeyValidation:
 
     def test_development_preserves_convenient_defaults(self) -> None:
         """Development and test environments preserve convenient defaults without raising."""
-        with pytest.warns(UserWarning, match="SECRET_KEY is set to an insecure placeholder value"):
+        with pytest.warns(
+            UserWarning, match="SECRET_KEY is set to an insecure placeholder value"
+        ):
             cfg = Settings(
                 environment="development",
                 secret_key="change-me-in-production",
@@ -170,7 +175,9 @@ class TestProductionSecretKeyValidation:
             os.environ["ENVIRONMENT"] = "development"
 
             # Pass production directly to Settings — it must enforce production validation regardless of OS env
-            with pytest.raises(ValidationError, match="SECRET_KEY cannot be a default or placeholder"):
+            with pytest.raises(
+                ValidationError, match="SECRET_KEY cannot be a default or placeholder"
+            ):
                 Settings(
                     environment="production",
                     secret_key="change-me-in-production",
@@ -310,7 +317,10 @@ class TestQueryStringLoggingSanitization:
         sanitized = sanitize_query_params(query_str)
 
         assert sanitized is not None
-        assert f"{param_name}={REDACTED_VALUE}" in sanitized or f"{param_name.lower()}={REDACTED_VALUE}" in sanitized.lower()
+        assert (
+            f"{param_name}={REDACTED_VALUE}" in sanitized
+            or f"{param_name.lower()}={REDACTED_VALUE}" in sanitized.lower()
+        )
         assert secret_val not in sanitized
         assert "page=1" in sanitized
 
@@ -338,7 +348,9 @@ class TestQueryStringLoggingSanitization:
         assert sanitize_query_params(QueryParams()) is None
 
     @pytest.mark.asyncio
-    async def test_request_logging_middleware_captured_logs_contain_no_secrets(self) -> None:
+    async def test_request_logging_middleware_captured_logs_contain_no_secrets(
+        self,
+    ) -> None:
         """Verify that sensitive values never appear in captured Loguru access logs."""
         captured_logs: list[dict] = []
 
@@ -364,11 +376,15 @@ class TestQueryStringLoggingSanitization:
 
             async def dummy_call_next(request: Request):
                 from fastapi.responses import Response
+
                 return Response(status_code=200)
 
             from starlette.types import ASGIApp
 
-            dummy_app: ASGIApp = lambda scope, receive, send: None
+            async def _noop_app(scope, receive, send):
+                return None
+
+            dummy_app: ASGIApp = _noop_app
             middleware = RequestLoggingMiddleware(dummy_app)
 
             await middleware.dispatch(req, dummy_call_next)
@@ -402,3 +418,73 @@ class TestQueryStringLoggingSanitization:
 
         finally:
             logger.remove(handler_id)
+
+
+class TestProductionSecurityHeadersAndCSP:
+    """Verify production CSP restrictions and environment separation."""
+
+    @pytest.mark.asyncio
+    async def test_production_csp_disallows_unsafe_eval_and_wildcard_connect(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.responses import Response
+
+        from app.config.settings import settings as app_settings
+        from app.middleware.security import SecurityHeadersMiddleware
+
+        monkeypatch.setattr(app_settings, "environment", "production")
+        monkeypatch.setattr(
+            app_settings, "allowed_origins", ["https://app.example.com"]
+        )
+
+        async def _noop_app(scope, receive, send):
+            return None
+
+        middleware = SecurityHeadersMiddleware(_noop_app)
+
+        async def dummy_call_next(request: Request) -> Response:
+            return Response(status_code=200)
+
+        api_req = make_request(path="/api/v1/rag/query", method="POST")
+        api_resp = await middleware.dispatch(api_req, dummy_call_next)
+        csp = api_resp.headers["Content-Security-Policy"]
+
+        assert "'unsafe-eval'" not in csp
+        assert "'unsafe-inline'" not in csp
+        assert "connect-src 'self' https://app.example.com" in csp
+        assert "connect-src 'self' *" not in csp
+        assert "Strict-Transport-Security" in api_resp.headers
+
+        docs_req = make_request(path="/docs", method="GET")
+        docs_resp = await middleware.dispatch(docs_req, dummy_call_next)
+        docs_csp = docs_resp.headers["Content-Security-Policy"]
+        assert "'unsafe-eval'" not in docs_csp
+        assert "cdn.jsdelivr.net" in docs_csp
+
+    @pytest.mark.asyncio
+    async def test_development_csp_remains_usable_without_wildcard_connect(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.responses import Response
+
+        from app.config.settings import settings as app_settings
+        from app.middleware.security import SecurityHeadersMiddleware
+
+        monkeypatch.setattr(app_settings, "environment", "development")
+        monkeypatch.setattr(app_settings, "allowed_origins", ["http://localhost:3000"])
+
+        async def _noop_app(scope, receive, send):
+            return None
+
+        middleware = SecurityHeadersMiddleware(_noop_app)
+
+        async def dummy_call_next(request: Request) -> Response:
+            return Response(status_code=200)
+
+        req = make_request(path="/api/v1/health", method="GET")
+        resp = await middleware.dispatch(req, dummy_call_next)
+        csp = resp.headers["Content-Security-Policy"]
+
+        assert "http://localhost:3000" in csp
+        assert "connect-src 'self' *" not in csp
+        assert "Strict-Transport-Security" not in resp.headers

@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.agent_service import AgentService
+from app.agents.agent_service import AgentService, sanitize_tool_parameters
 from app.agents.registry import get_registry
 from app.dependencies import get_current_active_user, get_db
 from app.models.user import User
@@ -85,16 +85,22 @@ async def agent_chat(
         else:
             summary = None
 
+        exec_mode = (
+            rec.result.metadata.get("execution_mode")
+            if isinstance(rec.result.metadata, dict)
+            else None
+        )
         tool_call_responses.append(
             AgentToolCallResponse(
                 tool_id=rec.tool_id,
                 tool_name=rec.tool_name,
-                parameters=rec.parameters,
+                parameters=sanitize_tool_parameters(rec.parameters),
                 success=rec.result.success,
                 latency_ms=rec.result.latency_ms,
                 retries=rec.retries,
                 error=rec.result.error,
                 result_summary=summary,
+                execution_mode=exec_mode,
             )
         )
 

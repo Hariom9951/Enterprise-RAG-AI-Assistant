@@ -22,6 +22,57 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: ASGIApp) -> None:
         super().__init__(app)
 
+    @staticmethod
+    def _build_csp_policy(request_path: str) -> str:
+        """Build a strict Content-Security-Policy tailored to environment and route."""
+        raw_origins = settings.allowed_origins
+        if isinstance(raw_origins, str):
+            origins_list = [o.strip() for o in raw_origins.split(",") if o.strip()]
+        else:
+            origins_list = [o.strip() for o in raw_origins if o.strip()]
+
+        explicit_origins = [o for o in origins_list if o != "*"]
+        docs_paths = {p for p in (settings.docs_url, settings.redoc_url) if p}
+        is_docs_route = request_path in docs_paths
+
+        if settings.is_production:
+            script_src = (
+                "script-src 'self' cdn.jsdelivr.net 'unsafe-inline'"
+                if is_docs_route
+                else "script-src 'self'"
+            )
+            img_src = (
+                "img-src 'self' data: fastapi.tiangolo.com"
+                if is_docs_route
+                else "img-src 'self' data:"
+            )
+            style_src = (
+                "style-src 'self' cdn.jsdelivr.net 'unsafe-inline'"
+                if is_docs_route
+                else "style-src 'self'"
+            )
+            connect_sources = ["'self'", *explicit_origins]
+        else:
+            script_src = "script-src 'self' cdn.jsdelivr.net 'unsafe-inline'"
+            img_src = "img-src 'self' data: fastapi.tiangolo.com"
+            style_src = "style-src 'self' cdn.jsdelivr.net 'unsafe-inline'"
+            dev_origins = ["http://localhost:8000", "http://127.0.0.1:8000"]
+            connect_sources = list(
+                dict.fromkeys(["'self'", *explicit_origins, *dev_origins])
+            )
+
+        connect_src = f"connect-src {' '.join(connect_sources)}"
+        return (
+            "default-src 'self'; "
+            f"{script_src}; "
+            f"{style_src}; "
+            f"{img_src}; "
+            f"{connect_src}; "
+            "base-uri 'self'; "
+            "frame-ancestors 'none'; "
+            "object-src 'none'"
+        )
+
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
@@ -42,17 +93,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "max-age=63072000; includeSubDomains; preload"
             )
 
-        # Basic Content Security Policy (CSP)
-        csp_policy = (
-            "default-src 'self'; "
-            "script-src 'self' cdn.jsdelivr.net 'unsafe-inline' 'unsafe-eval'; "
-            "style-src 'self' cdn.jsdelivr.net 'unsafe-inline'; "
-            "img-src 'self' data: fastapi.tiangolo.com; "
-            "connect-src 'self' *; "
-            "frame-ancestors 'none'; "
-            "object-src 'none'"
+        response.headers["Content-Security-Policy"] = self._build_csp_policy(
+            request.url.path
         )
-        response.headers["Content-Security-Policy"] = csp_policy
 
         # Permissions policy
         response.headers["Permissions-Policy"] = (

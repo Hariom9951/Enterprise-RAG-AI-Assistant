@@ -12,8 +12,10 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config.settings import settings
 from app.models.chat_models import ChatMessage
 from app.services.chat_service import ChatService
+from app.services.embedding_service import EmbeddingService
 
 
 # Helper function to create auth token
@@ -226,6 +228,14 @@ class TestChatEndpoints:
             headers=headers,
         )
         session_id = session_resp.json()["id"]
+
+        # Mock deterministic query embedding to avoid loading real Torch/SentenceTransformer
+        async def mock_embed_batch(
+            _self: EmbeddingService, texts: list[str]
+        ) -> list[list[float]]:
+            return [[0.1] * settings.vector_dimension for _ in texts]
+
+        monkeypatch.setattr(EmbeddingService, "embed_batch", mock_embed_batch)
 
         # Mock LLM stream generator
         async def mock_stream(*args, **kwargs):

@@ -18,10 +18,12 @@ Design Guarantees & Constraints:
 from __future__ import annotations
 
 import io
+import tempfile
 import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -215,7 +217,7 @@ async def benchmark_simulated_ingestion(
                 mime_type="text/plain",
                 file_size=len(text_content.encode("utf-8")),
                 sha256_hash=f"sha256_{doc_id.hex}",
-                storage_path=f"/tmp/bench_{doc_id}.txt",
+                storage_path=str(Path(tempfile.gettempdir()) / f"bench_{doc_id}.txt"),
                 processing_status="PROCESSED",
             )
             db_session.add(doc)

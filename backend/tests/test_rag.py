@@ -253,6 +253,7 @@ class TestRAGEndpoints:
         )
 
         with (
+            patch.object(settings, "groq_api_key", None),
             patch(
                 "app.services.embedding_service.EmbeddingService.embed_batch",
                 return_value=[mock_vector],
@@ -302,3 +303,125 @@ class TestRAGEndpoints:
             assert stats["total_queries"] >= 2
             assert stats["total_tokens_used"] >= 30
             assert stats["provider_distribution"]["GEMINI"] >= 2
+
+    @pytest.mark.asyncio
+    async def test_rag_empty_retrieval_abstention(
+        self,
+        client: AsyncClient,
+        mock_vector: list[float],
+    ) -> None:
+        """Empty retrieval must abstain cleanly without invoking LLM or fabricating citations."""
+        from app.services.rag_service import NO_CONTEXT_ABSTENTION_MESSAGE
+
+        token = await _register_and_login(client, "rag_empty@example.com")
+        headers = {"Authorization": f"Bearer {token}"}
+
+        with (
+            patch(
+                "app.services.embedding_service.EmbeddingService.embed_batch",
+                return_value=[mock_vector],
+            ),
+            patch(
+                "app.services.llm_providers.GeminiProvider.generate_response"
+            ) as mock_llm,
+        ):
+            resp = await client.post(
+                "/api/v1/rag/query",
+                json={
+                    "question": "What is the secret policy?",
+                    "top_k": 3,
+                    "threshold": 0.5,
+                    "provider": "gemini",
+                },
+                headers=headers,
+            )
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        mock_llm.assert_not_called()
+        assert data["answer"] == NO_CONTEXT_ABSTENTION_MESSAGE
+        assert data["citations"] == []
+        assert data["retrieved_chunks"] == []
+        assert data["confidence_score"] == 0.0
+        assert data["tokens_used"] == {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+
+    @pytest.mark.asyncio
+    async def test_rag_normal_retrieval_still_generates_grounded_answer(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        mock_vector: list[float],
+    ) -> None:
+        """Normal retrieval with matching chunks still invokes LLM and returns citations."""
+        token = await _register_and_login(client, "rag_normal@example.com")
+        headers = {"Authorization": f"Bearer {token}"}
+
+        result_user = await db_session.execute(
+            select(User).where(User.email == "rag_normal@example.com")
+        )
+        user = result_user.scalar_one()
+
+        doc_id = uuid.uuid4()
+        doc = Document(
+            id=doc_id,
+            user_id=user.id,
+            original_filename="grounded.txt",
+            stored_filename="grounded.txt",
+            mime_type="text/plain",
+            file_size=64,
+            sha256_hash="hashgrounded1",
+            storage_path="/tmp/grounded.txt",
+            processing_status="COMPLETED",
+        )
+        chunk = Chunk(
+            id=uuid.uuid4(),
+            document_id=doc_id,
+            chunk_index=0,
+            text="Quarterly revenue increased by 18%.",
+            token_count=6,
+            character_count=35,
+            word_count=5,
+            reading_time_estimate=1.0,
+            sha256_hash="hashgroundedchunk1",
+            language="en",
+            embedding=mock_vector,
+        )
+        db_session.add_all([doc, chunk])
+        await db_session.commit()
+
+        mock_llm_response = (
+            "Revenue rose by 18% [1].",
+            {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+        )
+        with (
+            patch(
+                "app.services.embedding_service.EmbeddingService.embed_batch",
+                return_value=[mock_vector],
+            ),
+            patch(
+                "app.services.llm_providers.GeminiProvider.generate_response",
+                return_value=mock_llm_response,
+            ) as mock_llm,
+        ):
+            resp = await client.post(
+                "/api/v1/rag/query",
+                json={
+                    "question": "How did quarterly revenue change?",
+                    "top_k": 3,
+                    "threshold": 0.0,
+                    "provider": "gemini",
+                },
+                headers=headers,
+            )
+
+        assert resp.status_code == 200, resp.text
+        mock_llm.assert_called_once()
+        data = resp.json()
+        assert data["answer"] == "Revenue rose by 18% [1]."
+        assert len(data["citations"]) == 1
+        assert data["citations"][0]["document_title"] == "grounded.txt"
+        assert data["tokens_used"]["total_tokens"] == 18

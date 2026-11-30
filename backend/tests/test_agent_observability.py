@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -57,6 +57,15 @@ def reset_metrics() -> None:
     agent_metrics.reset()
     yield
     agent_metrics.reset()
+
+
+def _make_mock_db() -> AsyncMock:
+    """Create an AsyncSession mock whose execute() returns a synchronous Result mock."""
+    mock_db = AsyncMock(spec=AsyncSession)
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    mock_db.execute = AsyncMock(return_value=mock_result)
+    return mock_db
 
 
 class MockSuccessTool(BaseTool):
@@ -141,7 +150,7 @@ class TestContextAndRunId:
     @pytest.mark.asyncio
     async def test_run_id_uniqueness_across_invocations(self) -> None:
         """Sequential invocations generate distinct UUIDs."""
-        mock_db = AsyncMock(spec=AsyncSession)
+        mock_db = _make_mock_db()
         registry = ToolRegistry()
         registry.register(MockSuccessTool())
         service = AgentService(registry=registry)
@@ -450,7 +459,7 @@ class TestRunnerInstrumentation:
     @pytest.mark.asyncio
     async def test_legacy_runner_lifecycle_events(self) -> None:
         """Legacy runner records agent_started, tool events, and agent_completed metrics."""
-        mock_db = AsyncMock(spec=AsyncSession)
+        mock_db = _make_mock_db()
         registry = ToolRegistry()
         registry.register(MockSuccessTool())
         service = AgentService(registry=registry)
@@ -499,7 +508,7 @@ class TestRunnerInstrumentation:
     @pytest.mark.asyncio
     async def test_tool_failure_observability(self) -> None:
         """Failing tool records failure metric with correct categorization."""
-        mock_db = AsyncMock(spec=AsyncSession)
+        mock_db = _make_mock_db()
         registry = ToolRegistry()
         registry.register(MockFailingTool())
         service = AgentService(registry=registry)
@@ -520,7 +529,7 @@ class TestRunnerInstrumentation:
     @pytest.mark.asyncio
     async def test_tool_timeout_observability(self) -> None:
         """Tool timeout records timeout metric."""
-        mock_db = AsyncMock(spec=AsyncSession)
+        mock_db = _make_mock_db()
         registry = ToolRegistry()
         registry.register(MockTimeoutTool())
         service = AgentService(registry=registry)

@@ -131,25 +131,37 @@ class RetrievalService:
             )
             hash_input = f"{query_text}:{top_k}:{threshold}:{filter_str}:{offset}:{normalize_scores}"
             query_hash = hashlib.sha256(hash_input.encode()).hexdigest()
-            cache_key = f"cache:search:{user_id}:{query_hash}"
+            cache_key = f"cache:search:v2:{user_id}:{query_hash}"
 
             cached = await cache_service.get(cache_key)
             if cached:
+                from datetime import datetime as _dt
+
                 reconstructed = []
                 for item in cached:
+                    c_data = item["chunk"]
+                    d_data = item["document"]
                     chunk = Chunk(
-                        id=uuid.UUID(item["chunk"]["id"]),
-                        document_id=uuid.UUID(item["chunk"]["document_id"]),
-                        text=item["chunk"]["text"],
-                        chunk_index=item["chunk"]["chunk_index"],
-                        language=item["chunk"]["language"],
-                        chunk_metadata=item["chunk"]["chunk_metadata"],
+                        id=uuid.UUID(c_data["id"]),
+                        document_id=uuid.UUID(c_data["document_id"]),
+                        text=c_data["text"],
+                        chunk_index=c_data["chunk_index"],
+                        language=c_data.get("language", "en"),
+                        chunk_metadata=c_data.get("chunk_metadata"),
+                        page_number=c_data.get("page_number"),
+                        section_title=c_data.get("section_title"),
                     )
+                    created_raw = d_data.get("created_at")
+                    created_at = _dt.fromisoformat(created_raw) if created_raw else None
                     doc = Document(
-                        id=uuid.UUID(item["document"]["id"]),
-                        stored_filename=item["document"]["stored_filename"],
-                        mime_type=item["document"]["mime_type"],
-                        sha256_hash=item["document"]["sha256_hash"],
+                        id=uuid.UUID(d_data["id"]),
+                        original_filename=d_data.get("original_filename")
+                        or d_data.get("stored_filename")
+                        or "Untitled Document",
+                        stored_filename=d_data["stored_filename"],
+                        mime_type=d_data["mime_type"],
+                        sha256_hash=d_data["sha256_hash"],
+                        created_at=created_at,
                     )
                     reconstructed.append((chunk, doc, float(item["score"])))
                 return reconstructed
@@ -239,12 +251,18 @@ class RetrievalService:
                         "chunk_index": chunk.chunk_index,
                         "language": chunk.language,
                         "chunk_metadata": chunk.chunk_metadata,
+                        "page_number": chunk.page_number,
+                        "section_title": chunk.section_title,
                     },
                     "document": {
                         "id": str(doc.id),
+                        "original_filename": doc.original_filename,
                         "stored_filename": doc.stored_filename,
                         "mime_type": doc.mime_type,
                         "sha256_hash": doc.sha256_hash,
+                        "created_at": doc.created_at.isoformat()
+                        if doc.created_at
+                        else None,
                     },
                     "score": score,
                 }

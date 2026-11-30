@@ -7,6 +7,7 @@
  */
 
 import type { AgentToolCallResponse } from "@/lib/agentApi";
+import { formatTimelineToolEntry } from "@/lib/agentUi";
 
 interface AgentTimelineProps {
   toolCalls: AgentToolCallResponse[];
@@ -19,6 +20,10 @@ const TOOL_ICONS: Record<string, string> = {
   document_lookup: "📄",
   citation: "📝",
   conversation_history: "💬",
+  github_search: "🐙",
+  gmail_search: "✉️",
+  google_drive_search: "📁",
+  linkedin_profile: "💼",
 };
 
 const TOOL_COLORS: Record<string, { bg: string; border: string; text: string }> = {
@@ -41,6 +46,26 @@ const TOOL_COLORS: Record<string, { bg: string; border: string; text: string }> 
     bg: "rgba(236,72,153,0.12)",
     border: "rgba(236,72,153,0.35)",
     text: "#f9a8d4",
+  },
+  github_search: {
+    bg: "rgba(56,189,248,0.14)",
+    border: "rgba(56,189,248,0.38)",
+    text: "#38bdf8",
+  },
+  gmail_search: {
+    bg: "rgba(239,68,68,0.12)",
+    border: "rgba(239,68,68,0.35)",
+    text: "#f87171",
+  },
+  google_drive_search: {
+    bg: "rgba(34,197,94,0.12)",
+    border: "rgba(34,197,94,0.35)",
+    text: "#4ade80",
+  },
+  linkedin_profile: {
+    bg: "rgba(59,130,246,0.12)",
+    border: "rgba(59,130,246,0.35)",
+    text: "#60a5fa",
   },
 };
 
@@ -163,12 +188,13 @@ export default function AgentTimeline({
       />
 
       {toolCalls.map((call, idx) => {
-        const colors = TOOL_COLORS[call.tool_id] ?? {
+        const entry = formatTimelineToolEntry(call);
+        const colors = TOOL_COLORS[entry.toolId] ?? {
           bg: "rgba(255,255,255,0.06)",
           border: "rgba(255,255,255,0.12)",
           text: "#e2e8f0",
         };
-        const icon = TOOL_ICONS[call.tool_id] ?? "🔧";
+        const icon = TOOL_ICONS[entry.toolId] ?? "🔧";
 
         return (
           <div
@@ -221,15 +247,48 @@ export default function AgentTimeline({
                   gap: "6px",
                 }}
               >
-                <span
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    color: colors.text,
-                  }}
-                >
-                  {call.tool_name}
-                </span>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                  <span
+                    style={{
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      color: colors.text,
+                    }}
+                  >
+                    {entry.toolName}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      fontFamily: "monospace",
+                      padding: "1px 6px",
+                      borderRadius: "4px",
+                      background: "rgba(15,23,42,0.7)",
+                      color: "#e2e8f0",
+                    }}
+                  >
+                    {entry.toolId}
+                  </span>
+                  {entry.executionMode && (
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontFamily: "monospace",
+                        textTransform: "uppercase",
+                        padding: "1px 6px",
+                        borderRadius: "4px",
+                        background:
+                          entry.executionMode === "mock"
+                            ? "rgba(245,158,11,0.2)"
+                            : "rgba(16,185,129,0.2)",
+                        color:
+                          entry.executionMode === "mock" ? "#fcd34d" : "#6ee7b7",
+                      }}
+                    >
+                      {entry.executionMode}
+                    </span>
+                  )}
+                </div>
                 <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                   {call.retries > 0 && (
                     <span
@@ -257,7 +316,11 @@ export default function AgentTimeline({
                       border: `1px solid ${call.success ? "rgba(16,185,129,0.3)" : "rgba(239,68,68,0.3)"}`,
                     }}
                   >
-                    {call.success ? "✓ success" : "✗ failed"}
+                    {entry.statusLabel === "failed"
+                      ? "✗ failed"
+                      : entry.statusLabel === "empty"
+                        ? "✓ 0 results"
+                        : "✓ success"}
                   </span>
                   <span
                     style={{
@@ -270,6 +333,22 @@ export default function AgentTimeline({
                   </span>
                 </div>
               </div>
+
+              {entry.parametersSummary && (
+                <p
+                  style={{
+                    fontSize: "11px",
+                    color: "rgba(226,232,240,0.75)",
+                    fontFamily: "monospace",
+                    margin: "0 0 4px",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {entry.parametersSummary}
+                </p>
+              )}
 
               {call.result_summary && (
                 <p

@@ -28,8 +28,14 @@ from app.services.llm_providers import (
     LLMProviderError,
     LLMQuotaExhaustedError,
     get_llm_provider,
+    resolve_provider_and_model,
 )
 from app.services.retrieval_service import RetrievalService
+
+NO_CONTEXT_ABSTENTION_MESSAGE = (
+    "I could not find any relevant information in your uploaded documents "
+    "to answer this question."
+)
 
 
 class Reranker:
@@ -54,14 +60,16 @@ class Reranker:
         for chunk, doc, score in results:
             # 1. Document Freshness (20%)
             # Calculate hours since the document was uploaded.
-            # Convert doc.created_at to timezone-aware UTC if needed.
-            doc_created = doc.created_at
-            if doc_created.tzinfo is None:
-                doc_created = doc_created.replace(tzinfo=datetime.UTC)
-
-            hours_old = (now - doc_created).total_seconds() / 3600.0
-            # Decay factor with a half-life of ~30 days (720 hours)
-            freshness_weight = float(np.exp(-hours_old / 720.0))
+            # Convert doc.created_at to timezone-aware UTC if needed; guard None on cached/mock docs.
+            doc_created = getattr(doc, "created_at", None)
+            if doc_created is None:
+                freshness_weight = 0.5
+            else:
+                if doc_created.tzinfo is None:
+                    doc_created = doc_created.replace(tzinfo=datetime.UTC)
+                hours_old = max(0.0, (now - doc_created).total_seconds() / 3600.0)
+                # Decay factor with a half-life of ~30 days (720 hours)
+                freshness_weight = float(np.exp(-hours_old / 720.0))
 
             # 2. Metadata Weighting (10%)
             meta_weight = 0.0
@@ -206,8 +214,7 @@ class RAGService:
         """
         start_time = time.perf_counter()
         t_k = top_k or settings.rag_top_k
-        p_name = "gemini"
-        m_name = model_name or settings.gemini_model
+        p_name, m_name = resolve_provider_and_model(provider_name, model_name)
 
         # 1. Retrieval (Semantic/Hybrid search)
         retrieval_start = time.perf_counter()
@@ -234,7 +241,51 @@ class RAGService:
         # Calculate average similarity as confidence indicator
         confidence_score = float(np.mean([c[2] for c in chunks])) if chunks else 0.0
 
-        # 3. Context Assembly
+        # 3. Clean no-context abstention: skip LLM invocation when no relevant chunks exist
+        if not chunks:
+            answer_text = NO_CONTEXT_ABSTENTION_MESSAGE
+            citations: list[dict[str, Any]] = []
+            formatted_chunks: list[dict[str, Any]] = []
+            token_usage = {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+            }
+            llm_latency = 0
+            total_latency = int((time.perf_counter() - start_time) * 1000)
+
+            log_entry = RagQuery(
+                user_id=user_id,
+                query_text=question[:1020],
+                answer_text=answer_text,
+                provider=p_name.upper(),
+                model_name=m_name,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=total_latency,
+                confidence_score=0.0,
+                citations=[],
+            )
+            db.add(log_entry)
+            await db.commit()
+
+            return {
+                "answer": answer_text,
+                "citations": citations,
+                "retrieved_chunks": formatted_chunks,
+                "confidence_score": 0.0,
+                "latency": {
+                    "total_ms": total_latency,
+                    "retrieval_ms": retrieval_latency,
+                    "llm_ms": llm_latency,
+                },
+                "tokens_used": token_usage,
+                "model_name": m_name,
+                "provider": p_name.upper(),
+            }
+
+        # 4. Context Assembly
         context_str, included_chunks = self._assemble_context(
             chunks=chunks,
             max_tokens=settings.rag_max_context_tokens,
@@ -248,6 +299,7 @@ class RAGService:
         llm_start = time.perf_counter()
         llm_provider = get_llm_provider(p_name, model=m_name)
 
+        quota_notice: str | None = None
         try:
             answer_text, token_usage = await llm_provider.generate_response(
                 system_prompt=system_prompt,
@@ -255,30 +307,28 @@ class RAGService:
                 temperature=settings.rag_temperature,
                 max_tokens=settings.rag_max_output_tokens,
             )
-        except LLMQuotaExhaustedError:
+        except LLMQuotaExhaustedError as lqe:
             logger.warning(
                 "RAG LLM quota exhausted. Preserving retrieved citations with user notice."
             )
-            answer_text = GEMINI_QUOTA_EXHAUSTED_MESSAGE
+            quota_notice = lqe.message or GEMINI_QUOTA_EXHAUSTED_MESSAGE
+            answer_text = quota_notice
             token_usage = {
-                "prompt_tokens": self._count_tokens(system_prompt)
-                + self._count_tokens(user_prompt),
+                "prompt_tokens": 0,
                 "completion_tokens": 0,
-                "total_tokens": self._count_tokens(system_prompt)
-                + self._count_tokens(user_prompt),
+                "total_tokens": 0,
             }
         except LLMProviderError as lpe:
             if lpe.is_quota_exhausted:
                 logger.warning(
                     "RAG LLM quota exhausted. Preserving retrieved citations with user notice."
                 )
-                answer_text = GEMINI_QUOTA_EXHAUSTED_MESSAGE
+                quota_notice = lpe.message or GEMINI_QUOTA_EXHAUSTED_MESSAGE
+                answer_text = quota_notice
                 token_usage = {
-                    "prompt_tokens": self._count_tokens(system_prompt)
-                    + self._count_tokens(user_prompt),
+                    "prompt_tokens": 0,
                     "completion_tokens": 0,
-                    "total_tokens": self._count_tokens(system_prompt)
-                    + self._count_tokens(user_prompt),
+                    "total_tokens": 0,
                 }
             else:
                 logger.error(f"RAG LLM execution failed: {lpe!s}")
@@ -292,7 +342,7 @@ class RAGService:
         await cache_service.record_latency("llm", float(llm_latency))
 
         # 6. Citation Generation (preserving already-retrieved sources if quota exhausted)
-        if answer_text == GEMINI_QUOTA_EXHAUSTED_MESSAGE:
+        if quota_notice is not None:
             citations = [
                 {
                     "citation_index": item[3],
@@ -310,22 +360,23 @@ class RAGService:
             citations = self._generate_citations(answer_text, included_chunks)
         total_latency = int((time.perf_counter() - start_time) * 1000)
 
-        # 7. Persist metrics and query log to DB
-        log_entry = RagQuery(
-            user_id=user_id,
-            query_text=question[:1020],
-            answer_text=answer_text,
-            provider=p_name.upper(),
-            model_name=m_name,
-            prompt_tokens=token_usage.get("prompt_tokens", 0),
-            completion_tokens=token_usage.get("completion_tokens", 0),
-            total_tokens=token_usage.get("total_tokens", 0),
-            latency_ms=total_latency,
-            confidence_score=confidence_score,
-            citations=citations,
-        )
-        db.add(log_entry)
-        await db.commit()
+        # 7. Persist metrics and query log to DB only when LLM completion succeeded (never count failed quota runs as served queries)
+        if quota_notice is None:
+            log_entry = RagQuery(
+                user_id=user_id,
+                query_text=question[:1020],
+                answer_text=answer_text,
+                provider=p_name.upper(),
+                model_name=m_name,
+                prompt_tokens=token_usage.get("prompt_tokens", 0),
+                completion_tokens=token_usage.get("completion_tokens", 0),
+                total_tokens=token_usage.get("total_tokens", 0),
+                latency_ms=total_latency,
+                confidence_score=confidence_score,
+                citations=citations,
+            )
+            db.add(log_entry)
+            await db.commit()
 
         # Format retrieved chunks schema output
         formatted_chunks = [
@@ -376,7 +427,7 @@ class RAGService:
                 "total_queries": 0,
                 "average_latency_ms": 0.0,
                 "total_tokens_used": 0,
-                "provider_distribution": {"GEMINI": 0},
+                "provider_distribution": {"GEMINI": 0, "GROQ": 0},
             }
 
         # Average latency
@@ -408,5 +459,7 @@ class RAGService:
             "total_tokens_used": total_tokens,
             "provider_distribution": {
                 "GEMINI": dist.get("GEMINI", 0),
+                "GROQ": dist.get("GROQ", 0),
+                **{k: v for k, v in dist.items() if k not in ("GEMINI", "GROQ")},
             },
         }

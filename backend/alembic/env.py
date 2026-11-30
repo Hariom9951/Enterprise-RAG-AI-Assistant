@@ -47,9 +47,13 @@ target_metadata = Base.metadata
 # Database URL — sourced from application settings
 # =============================================================================
 from app.config.settings import settings  # noqa: E402
+from app.db.url_utils import prepare_async_engine_url_and_connect_args  # noqa: E402
 
+_alembic_db_url, _alembic_connect_args = prepare_async_engine_url_and_connect_args(
+    settings.database_url
+)
 # Override alembic.ini's sqlalchemy.url with the value from pydantic-settings.
-config.set_main_option("sqlalchemy.url", settings.database_url)
+config.set_main_option("sqlalchemy.url", _alembic_db_url)
 
 
 # =============================================================================
@@ -105,9 +109,14 @@ async def run_migrations_online() -> None:
     Because Alembic's core migration API is synchronous, we use
     ``run_sync`` to bridge the async engine with the sync migration runner.
     """
+    engine_kwargs: dict[str, object] = {
+        "poolclass": pool.NullPool,  # Never pool connections during migrations
+    }
+    if _alembic_connect_args:
+        engine_kwargs["connect_args"] = _alembic_connect_args
     connectable = create_async_engine(
-        settings.database_url,
-        poolclass=pool.NullPool,  # Never pool connections during migrations
+        _alembic_db_url,
+        **engine_kwargs,
     )
 
     async with connectable.connect() as connection:

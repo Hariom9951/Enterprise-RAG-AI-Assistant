@@ -35,8 +35,12 @@ COPY --from=deps /app/node_modules ./node_modules
 # Copy the rest of the application source.
 COPY . .
 
+# Build-time public backend API URL (baked into Next.js client bundle)
+ARG NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+
 # Build environment variables (non-secret, baked into the bundle).
-ENV NEXT_TELEMETRY_DISABLED=1 \
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production
 
 # Build the Next.js production bundle.

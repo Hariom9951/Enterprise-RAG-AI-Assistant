@@ -363,6 +363,10 @@ def test_cors_production_permits_explicit_origins_with_credentials() -> None:
         allowed_origins=["https://app.mycompany.com", "https://rag.mycompany.com"],
         allow_credentials=True,
         secret_key="a" * 32,
+        github_client_id=None,
+        github_client_secret=None,
+        google_client_id=None,
+        google_client_secret=None,
     )
     assert cfg.allowed_origins == [
         "https://app.mycompany.com",
@@ -378,6 +382,10 @@ def test_cors_production_permits_wildcard_when_credentials_disabled() -> None:
         allowed_origins=["*"],
         allow_credentials=False,
         secret_key="a" * 32,
+        github_client_id=None,
+        github_client_secret=None,
+        google_client_id=None,
+        google_client_secret=None,
     )
     assert "*" in cfg.allowed_origins
     assert cfg.allow_credentials is False

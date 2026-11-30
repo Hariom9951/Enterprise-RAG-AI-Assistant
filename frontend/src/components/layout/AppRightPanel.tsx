@@ -32,6 +32,7 @@ interface AppRightPanelProps {
   setUseReranker: (r: boolean) => void;
   maxTokens: number;
   setMaxTokens: (m: number) => void;
+  activeProvider?: string;
   onScrollToCitation?: (idx: number) => void;
 }
 
@@ -78,6 +79,7 @@ export default function AppRightPanel({
   setUseReranker,
   maxTokens,
   setMaxTokens,
+  activeProvider = "gemini",
   onScrollToCitation
 }: AppRightPanelProps) {
   const [activeTab, setActiveTab] = useState<"sources" | "settings" | "tools">("sources");
@@ -478,14 +480,14 @@ export default function AppRightPanel({
               <div className="flex items-center justify-between mb-1">
                 <span className="font-bold text-slate-800 flex items-center gap-1.5">
                   <Sparkles size={14} className="text-purple-600" />
-                  Google Gemini LLM
+                  {activeProvider.toLowerCase() === "groq" ? "Groq Cloud LLM" : "Google Gemini LLM"}
                 </span>
                 <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-bold uppercase">
                   Active Provider
                 </span>
               </div>
               <p className="text-[11px] text-slate-500">
-                Sole inference engine for grounded response generation and reasoning.
+                Active inference engine for grounded response generation and reasoning.
               </p>
             </div>
 

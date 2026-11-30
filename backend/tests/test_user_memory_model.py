@@ -11,8 +11,8 @@ Validates:
 
 from __future__ import annotations
 
-import uuid
 import sys
+import uuid
 from typing import Any
 
 import pytest
@@ -24,13 +24,13 @@ from app.core.security import hash_password
 from app.db.base import Base
 from app.models.user import User
 from app.models.user_memory import (
-    VALID_MEMORY_TYPES,
-    VALID_PROVENANCE_TYPES,
     UserMemory,
 )
 
 
-async def _create_test_user(db: AsyncSession, email: str = "memory_user@example.com") -> User:
+async def _create_test_user(
+    db: AsyncSession, email: str = "memory_user@example.com"
+) -> User:
     """Helper to create and persist an active test user."""
     user = User(
         id=uuid.uuid4(),
@@ -320,13 +320,15 @@ async def test_invalid_confidence_score_rejected(db_session: AsyncSession) -> No
 def test_alembic_migration_graph_continuity() -> None:
     """Verify that Alembic migration history is single-headed and properly ordered."""
     import ast
-    from pathlib import Path
     import subprocess
+    from pathlib import Path
 
     backend_dir = Path(__file__).resolve().parent.parent
 
     # 1. Parse migration file AST to verify identifiers without package conflict
-    migration_file = backend_dir / "alembic" / "versions" / "20261016_add_user_memories_table.py"
+    migration_file = (
+        backend_dir / "alembic" / "versions" / "20261016_add_user_memories_table.py"
+    )
     assert migration_file.exists(), f"Migration file must exist at {migration_file}"
 
     tree = ast.parse(migration_file.read_text(encoding="utf-8"))

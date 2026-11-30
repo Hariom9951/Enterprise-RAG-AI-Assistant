@@ -8,10 +8,22 @@ import {
   oauthApi,
   UserResponse,
   RAGModelItem,
+  LLMProviderStatusItem,
   OAuthConnectionMetadata,
   getApiErrorMessage,
 } from "@/lib/api";
+import {
+  formatProviderDisplayName,
+  resolveSelectedProviderAndModel,
+} from "@/lib/llmConfig";
 import { getAccessToken } from "@/lib/auth";
+import {
+  buildOAuthRedirectTarget,
+  deriveProviderConnectionState,
+  formatOAuthProviderLabel,
+  isSafeProviderAuthorizeUrl,
+  type SupportedOAuthConnector,
+} from "@/lib/oauthUi";
 import {
   User as UserIcon,
   Settings as SettingsIcon,
@@ -36,6 +48,8 @@ import AppTopbar from "@/components/layout/AppTopbar";
 export default function SettingsPage() {
   const [user, setUser] = useState<UserResponse | null>(null);
   const [models, setModels] = useState<RAGModelItem[]>([]);
+  const [providers, setProviders] = useState<LLMProviderStatusItem[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState("gemini");
   const [loading, setLoading] = useState(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -60,8 +74,9 @@ export default function SettingsPage() {
   // OAuth Connected Apps state
   const [connections, setConnections] = useState<OAuthConnectionMetadata[]>([]);
   const [connectionsLoading, setConnectionsLoading] = useState(false);
-  const [connectingApp, setConnectingApp] = useState(false);
+  const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
   const [disconnectingProvider, setDisconnectingProvider] = useState<string | null>(null);
+  const [failedProvider, setFailedProvider] = useState<string | null>(null);
   const [oauthToast, setOauthToast] = useState<{
     type: "success" | "error" | "info";
     message: string;
@@ -86,21 +101,33 @@ export default function SettingsPage() {
     let isMounted = true;
     const loadSettingsData = async () => {
       try {
-        const [profile, modelList] = await Promise.all([
+        const [profile, modelList, providerList] = await Promise.all([
           userApi.me().catch(() => null),
           ragApi.getModels().catch(() => []),
+          ragApi.getProviders().catch(() => []),
           loadConnections(),
         ]);
 
         if (!isMounted) return;
         if (profile) setUser(profile);
         setModels(modelList);
+        setProviders(providerList);
 
         // Load config values from localStorage
         const saved = localStorage.getItem("rag_settings");
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          setModel(parsed.model ?? (modelList[0]?.model_name || "gemini-2.5-flash"));
+        const parsed = saved ? JSON.parse(saved) : null;
+        if (providerList.length > 0) {
+          const resolved = resolveSelectedProviderAndModel(providerList, parsed);
+          setSelectedProvider(resolved.provider);
+          setModel(resolved.model);
+        } else if (parsed) {
+          setSelectedProvider((parsed.provider || "gemini").toLowerCase());
+          setModel(parsed.model ?? (modelList[0]?.model_name || "gemini-3.5-flash"));
+        } else if (modelList.length > 0) {
+          setModel(modelList[0].model_name);
+        }
+
+        if (parsed) {
           setTemperature(parsed.temperature ?? 0.2);
           setTopK(parsed.topK ?? 5);
           setThreshold(parsed.threshold ?? 0.0);
@@ -110,8 +137,6 @@ export default function SettingsPage() {
               "You are a professional, helpful Enterprise AI Assistant. Base your answers only on the context provided."
           );
           setUseReranker(parsed.useReranker ?? true);
-        } else if (modelList.length > 0) {
-          setModel(modelList[0].model_name);
         }
       } catch (err) {
         console.error("Failed to load settings data:", err);
@@ -133,13 +158,20 @@ export default function SettingsPage() {
     const params = new URLSearchParams(window.location.search);
     const action = params.get("action");
     const provider = params.get("provider");
+    const statusParam = params.get("status");
     const code = params.get("code");
     const state = params.get("state");
     const error = params.get("error");
     const errorDescription = params.get("error_description");
 
+    const isSupportedProvider = provider === "github" || provider === "google_drive";
+    const providerLabel = formatOAuthProviderLabel(provider);
+
     const hasCallbackParams =
-      action === "link" || Boolean(error) || (Boolean(code) && Boolean(state));
+      action === "link" ||
+      Boolean(error) ||
+      (isSupportedProvider && Boolean(statusParam)) ||
+      (Boolean(code) && Boolean(state));
 
     if (!hasCallbackParams) return;
 
@@ -154,9 +186,21 @@ export default function SettingsPage() {
       // Non-standard history fallback
     }
 
-    // 1. Provider-reported error (e.g. user consent denial)
+    // 1. Direct status=connected confirmation after authenticated browser callback
+    if (statusParam === "connected" && isSupportedProvider) {
+      setFailedProvider(null);
+      setOauthToast({
+        type: "success",
+        message: `Successfully connected ${providerLabel} application.`,
+      });
+      loadConnections();
+      return;
+    }
+
+    // 2. Provider-reported error (e.g. user consent denial)
     if (error) {
       const desc = errorDescription || error;
+      setFailedProvider(isSupportedProvider ? provider : null);
       setOauthToast({
         type: "error",
         message: `OAuth authorization cancelled or denied: ${desc}`,
@@ -164,8 +208,9 @@ export default function SettingsPage() {
       return;
     }
 
-    // 2. Validate action and provider
-    if (action !== "link" || provider !== "github" || !code || !state) {
+    // 3. Validate action and provider
+    if (action !== "link" || !isSupportedProvider || !code || !state || !provider) {
+      setFailedProvider(isSupportedProvider ? provider : null);
       setOauthToast({
         type: "error",
         message: "Invalid or incomplete OAuth callback parameters received.",
@@ -173,8 +218,9 @@ export default function SettingsPage() {
       return;
     }
 
-    // 3. Authenticated check: NEVER submit callback if unauthenticated
+    // 4. Authenticated check: NEVER submit callback if unauthenticated
     if (!getAccessToken()) {
+      setFailedProvider(provider);
       setOauthToast({
         type: "error",
         message:
@@ -183,26 +229,29 @@ export default function SettingsPage() {
       return;
     }
 
-    // 4. Submit authenticated POST callback to backend
-    setConnectingApp(true);
+    // 5. Submit authenticated POST callback to backend
+    setConnectingProvider(provider);
+    setFailedProvider(null);
     oauthApi
-      .completeCallback("github", { code, state })
+      .completeCallback(provider, { code, state })
       .then((res) => {
+        setFailedProvider(null);
         setOauthToast({
           type: "success",
-          message: res.message || "Successfully connected GitHub application.",
+          message: res.message || `Successfully connected ${providerLabel} application.`,
         });
         return loadConnections();
       })
       .catch((err) => {
-        const msg = getApiErrorMessage(err, "Failed to connect GitHub application.");
+        const msg = getApiErrorMessage(err, `Failed to connect ${providerLabel} application.`);
+        setFailedProvider(provider);
         setOauthToast({
           type: "error",
-          message: `GitHub connection failed: ${msg}`,
+          message: `${providerLabel} connection failed: ${msg}`,
         });
       })
       .finally(() => {
-        setConnectingApp(false);
+        setConnectingProvider(null);
       });
   }, [loadConnections]);
 
@@ -211,7 +260,7 @@ export default function SettingsPage() {
     setSaving(true);
     try {
       const config = {
-        provider: "gemini",
+        provider: selectedProvider,
         model,
         temperature,
         topK,
@@ -231,35 +280,45 @@ export default function SettingsPage() {
     }
   };
 
-  const handleConnectGitHub = async () => {
+  const handleConnectProvider = async (providerName: SupportedOAuthConnector) => {
+    const providerLabel = formatOAuthProviderLabel(providerName);
     try {
-      setConnectingApp(true);
-      const res = await oauthApi.getAuthorizeUrl("github", "/settings");
-      if (res.authorization_url) {
-        window.location.href = res.authorization_url;
+      setConnectingProvider(providerName);
+      setFailedProvider(null);
+      const frontendRedirectUrl = buildOAuthRedirectTarget(
+        typeof window !== "undefined" ? window.location.origin : null
+      );
+      const res = await oauthApi.getAuthorizeUrl(providerName, frontendRedirectUrl);
+      if (isSafeProviderAuthorizeUrl(providerName, res.authorization_url)) {
+        window.location.assign(res.authorization_url);
+        return;
       }
+      throw new Error(`Received invalid ${providerLabel} authorization URL from server.`);
     } catch (err) {
+      setFailedProvider(providerName);
       setOauthToast({
         type: "error",
-        message: `Could not initiate GitHub authorization: ${getApiErrorMessage(err)}`,
+        message: `Could not initiate ${providerLabel} authorization: ${getApiErrorMessage(err)}`,
       });
-      setConnectingApp(false);
+      setConnectingProvider(null);
     }
   };
 
   const handleDisconnect = async (providerName: string) => {
     try {
       setDisconnectingProvider(providerName);
+      setFailedProvider(null);
       const res = await oauthApi.disconnect(providerName);
       setOauthToast({
         type: "info",
-        message: res.message || `Disconnected ${providerName}.`,
+        message: res.message || `Disconnected ${formatOAuthProviderLabel(providerName)}.`,
       });
       await loadConnections();
     } catch (err) {
+      setFailedProvider(providerName);
       setOauthToast({
         type: "error",
-        message: `Failed to disconnect ${providerName}: ${getApiErrorMessage(err)}`,
+        message: `Failed to disconnect ${formatOAuthProviderLabel(providerName)}: ${getApiErrorMessage(err)}`,
       });
     } finally {
       setDisconnectingProvider(null);
@@ -408,10 +467,10 @@ export default function SettingsPage() {
                       </span>
                       <p className="font-semibold text-slate-900 font-mono text-xs flex items-center gap-1.5">
                         <Sparkles size={13} className="text-blue-600" />
-                        Google Gemini API
+                        {formatProviderDisplayName(selectedProvider)}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Sole LLM provider for grounded answers and tool reasoning.
+                        Active inference provider for grounded answers, streaming chat, and agent reasoning.
                       </p>
                     </div>
 
@@ -443,25 +502,93 @@ export default function SettingsPage() {
                   </div>
 
                   <div className="space-y-4 text-xs">
-                    {/* Gemini Model Selector */}
+                    {/* LLM Provider Status & Selection */}
+                    {providers.length > 0 && (
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                          LLM Provider
+                        </label>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {providers.map((p) => {
+                            const provKey = p.provider.toLowerCase();
+                            const isSelected = selectedProvider === provKey;
+                            return (
+                              <button
+                                key={p.provider}
+                                type="button"
+                                disabled={!p.configured}
+                                onClick={() => {
+                                  if (!p.configured) return;
+                                  setSelectedProvider(provKey);
+                                  setModel(
+                                    p.default_model || p.models[0]?.model_name || model
+                                  );
+                                }}
+                                className={`p-3 rounded-xl border text-left transition-all ${
+                                  isSelected
+                                    ? "bg-blue-50/70 border-blue-400 ring-1 ring-blue-200"
+                                    : p.configured
+                                    ? "bg-slate-50 border-slate-200 hover:border-slate-300 cursor-pointer"
+                                    : "bg-slate-50/60 border-slate-200/70 opacity-70 cursor-not-allowed"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-900 text-xs">
+                                    {p.display_name}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider border ${
+                                      p.configured
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                        : "bg-slate-200/70 text-slate-600 border-slate-300"
+                                    }`}
+                                  >
+                                    {p.configured ? "Configured" : "Not configured"}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500 mt-1">
+                                  {p.configured
+                                    ? `Default: ${p.default_model}${p.supports_tool_calling ? " • Tools & Streaming ready" : ""}`
+                                    : `Unavailable — configure ${provKey === "groq" ? "GROQ_API_KEY" : "GEMINI_API_KEY"} in backend/.env`}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Active Model Selector */}
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                        Active Gemini Model
+                        Active {formatProviderDisplayName(selectedProvider)} Model
                       </label>
                       <select
                         value={model}
                         onChange={(e) => setModel(e.target.value)}
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-800 font-medium focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-200"
                       >
-                        {models.length > 0 ? (
-                          models.map((m) => (
-                            <option key={m.model_name} value={m.model_name}>
-                              {m.model_name} ({m.provider})
-                            </option>
-                          ))
-                        ) : (
-                          <option value="gemini-3.5-flash">gemini-3.5-flash</option>
-                        )}
+                        {(() => {
+                          const activeProvObj = providers.find(
+                            (p) => p.provider.toLowerCase() === selectedProvider
+                          );
+                          const provModels = activeProvObj?.models || [];
+                          if (provModels.length > 0) {
+                            return provModels.map((m) => (
+                              <option key={m.model_name} value={m.model_name}>
+                                {m.model_name} ({activeProvObj?.display_name || selectedProvider})
+                              </option>
+                            ));
+                          }
+                          if (models.length > 0) {
+                            return models.map((m) => (
+                              <option key={m.model_name} value={m.model_name}>
+                                {m.model_name} ({m.provider})
+                              </option>
+                            ));
+                          }
+                          return <option value="gemini-3.5-flash">gemini-3.5-flash</option>;
+                        })()}
                       </select>
                     </div>
 
@@ -649,18 +776,69 @@ export default function SettingsPage() {
                   </div>
 
                   <div className="space-y-3">
-                    {/* GitHub Application */}
-                    {(() => {
-                      const ghConn = getProviderConnection("github");
-                      const isConnected = ghConn?.connection_status === "connected";
-                      const isExpired = ghConn?.connection_status === "expired";
-                      const isRevoked = ghConn?.connection_status === "revoked" || !ghConn;
+                    {/* Active OAuth Applications: GitHub & Google Drive */}
+                    {(
+                      [
+                        {
+                          provider: "github" as const,
+                          name: "GitHub",
+                          description:
+                            "Read-only evidence search for private/public repositories, issues, and PRs via GitHubSearchTool.",
+                          defaultScope: "repo",
+                          permissionLabel: "Read-only access",
+                          connectLabel: "Connect GitHub",
+                        },
+                        {
+                          provider: "google_drive" as const,
+                          name: "Google Drive",
+                          description:
+                            "Read-only search and excerpt extraction for Docs, Sheets, Slides, PDF, DOCX, TXT, and Markdown files.",
+                          defaultScope: "drive.readonly",
+                          permissionLabel: "Read-only (drive.readonly)",
+                          connectLabel: "Connect Google Drive",
+                        },
+                      ] as const
+                    ).map((connector) => {
+                      const conn = getProviderConnection(connector.provider);
+                      const uiState = deriveProviderConnectionState({
+                        provider: connector.provider,
+                        connection: conn,
+                        connectingProvider,
+                        disconnectingProvider,
+                        failedProvider,
+                      });
+                      const isConnected = uiState === "connected";
+                      const isExpired = uiState === "expired";
+                      const isConnecting = uiState === "connecting";
+                      const isDisconnecting = uiState === "disconnecting";
+                      const isFailed = uiState === "connection_failed";
+                      const scopeSummary =
+                        conn && conn.scopes.length > 0
+                          ? conn.scopes
+                              .map((s) => s.replace("https://www.googleapis.com/auth/", ""))
+                              .join(", ")
+                          : connector.defaultScope;
 
                       return (
-                        <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3">
+                        <div
+                          key={connector.provider}
+                          className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3"
+                        >
                           <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-900 text-xs">GitHub</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-slate-900 text-xs">
+                                {connector.name}
+                              </span>
+                              {isDisconnecting && (
+                                <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1">
+                                  <Loader2 size={11} className="animate-spin" /> Disconnecting
+                                </span>
+                              )}
+                              {isConnecting && (
+                                <span className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1">
+                                  <Loader2 size={11} className="animate-spin" /> Connecting
+                                </span>
+                              )}
                               {isConnected && (
                                 <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1">
                                   <ShieldCheck size={11} /> Connected
@@ -671,57 +849,75 @@ export default function SettingsPage() {
                                   <AlertCircle size={11} /> Expired
                                 </span>
                               )}
-                              {isRevoked && (
+                              {isFailed && (
+                                <span className="text-[10px] bg-red-50 text-red-700 border border-red-200 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1">
+                                  <AlertCircle size={11} /> Connection Failed
+                                </span>
+                              )}
+                              {uiState === "not_connected" && (
                                 <span className="text-[10px] bg-slate-200/70 text-slate-600 border border-slate-300 px-2 py-0.5 rounded-full font-medium">
                                   Not Connected
                                 </span>
                               )}
+                              <span className="text-[10px] bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-full font-medium">
+                                {connector.permissionLabel}
+                              </span>
                             </div>
                             <p className="text-[11px] text-slate-500">
-                              Read-only evidence search for private/public repositories, issues, and PRs via GitHubSearchTool.
+                              {connector.description}
                             </p>
-                            {isConnected && ghConn && (
-                              <div className="text-[10px] text-slate-400 flex items-center gap-3 pt-0.5">
-                                <span>Scopes: {ghConn.scopes.join(", ") || "repo"}</span>
-                                <span>Linked: {new Date(ghConn.created_at).toLocaleDateString()}</span>
+                            {(isConnected || isExpired || isDisconnecting) && conn && (
+                              <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-3 pt-0.5">
+                                <span>Scopes: {scopeSummary}</span>
+                                <span>
+                                  Linked: {new Date(conn.created_at).toLocaleDateString()}
+                                </span>
+                                {conn.expires_at && (
+                                  <span>
+                                    Token Expires:{" "}
+                                    {new Date(conn.expires_at).toLocaleString()}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
 
-                          <div className="flex items-center gap-2 self-start md:self-auto">
-                            {isConnected ? (
+                          <div className="flex items-center gap-2 self-start md:self-auto shrink-0">
+                            {isConnected || isDisconnecting ? (
                               <button
                                 type="button"
-                                onClick={() => handleDisconnect("github")}
-                                disabled={disconnectingProvider === "github"}
+                                onClick={() => handleDisconnect(connector.provider)}
+                                disabled={isDisconnecting}
                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
                               >
-                                {disconnectingProvider === "github" ? (
+                                {isDisconnecting ? (
                                   <Loader2 size={13} className="animate-spin" />
                                 ) : (
                                   <Unlink size={13} />
                                 )}
-                                <span>Disconnect</span>
+                                <span>
+                                  {isDisconnecting ? "Disconnecting..." : "Disconnect"}
+                                </span>
                               </button>
                             ) : isExpired ? (
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={handleConnectGitHub}
-                                  disabled={connectingApp}
+                                  onClick={() => handleConnectProvider(connector.provider)}
+                                  disabled={isConnecting}
                                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
                                 >
-                                  {connectingApp ? (
+                                  {isConnecting ? (
                                     <Loader2 size={13} className="animate-spin" />
                                   ) : (
                                     <RefreshCw size={13} />
                                   )}
-                                  <span>Reconnect</span>
+                                  <span>{isConnecting ? "Connecting..." : "Reconnect"}</span>
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDisconnect("github")}
-                                  disabled={disconnectingProvider === "github"}
+                                  onClick={() => handleDisconnect(connector.provider)}
+                                  disabled={isDisconnecting}
                                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
                                 >
                                   <span>Revoke</span>
@@ -730,34 +926,42 @@ export default function SettingsPage() {
                             ) : (
                               <button
                                 type="button"
-                                onClick={handleConnectGitHub}
-                                disabled={connectingApp}
+                                onClick={() => handleConnectProvider(connector.provider)}
+                                disabled={isConnecting}
                                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
                               >
-                                {connectingApp ? (
+                                {isConnecting ? (
                                   <Loader2 size={13} className="animate-spin" />
+                                ) : isFailed ? (
+                                  <RefreshCw size={13} />
                                 ) : (
                                   <ExternalLink size={13} />
                                 )}
-                                <span>Connect GitHub</span>
+                                <span>
+                                  {isConnecting
+                                    ? "Connecting..."
+                                    : isFailed
+                                    ? "Retry Connection"
+                                    : connector.connectLabel}
+                                </span>
                               </button>
                             )}
                           </div>
                         </div>
                       );
-                    })()}
+                    })}
 
                     {/* Coming Soon Providers (Phase 5.6.3+) */}
                     <div className="p-3 bg-slate-50/70 border border-slate-200/60 rounded-xl flex items-center justify-between opacity-75">
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-slate-700 text-xs">Gmail & Google Drive</span>
+                          <span className="font-semibold text-slate-700 text-xs">Gmail</span>
                           <span className="text-[9px] bg-slate-200 text-slate-600 px-1.5 py-0.2 rounded font-medium">
                             Coming in Phase 5.6.3+
                           </span>
                         </div>
                         <p className="text-[10px] text-slate-500">
-                          Personal message and drive document search (Google OAuth 2.0).
+                          Personal email message and thread search (Google OAuth 2.0).
                         </p>
                       </div>
                       <button

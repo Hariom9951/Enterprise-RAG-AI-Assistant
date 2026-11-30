@@ -71,12 +71,12 @@ def _extract_msg_fields(msg: Any) -> tuple[str, str, dict[str, Any]]:
     role = str(getattr(msg, "role", "user") or "user").strip().lower()
     content = str(getattr(msg, "content", "") or "")
     meta = {}
-    if hasattr(msg, "id") and getattr(msg, "id"):
-        meta["id"] = str(getattr(msg, "id"))
-    if hasattr(msg, "citations") and getattr(msg, "citations"):
-        meta["citations"] = getattr(msg, "citations")
-    if hasattr(msg, "created_at") and getattr(msg, "created_at"):
-        meta["created_at"] = getattr(msg, "created_at").isoformat()
+    if hasattr(msg, "id") and msg.id:
+        meta["id"] = str(msg.id)
+    if hasattr(msg, "citations") and msg.citations:
+        meta["citations"] = msg.citations
+    if hasattr(msg, "created_at") and msg.created_at:
+        meta["created_at"] = msg.created_at.isoformat()
     return role, content, meta
 
 
@@ -99,13 +99,17 @@ def group_messages_into_turns(messages: list[Any]) -> list[ConversationTurn]:
         try:
             role, content, meta = _extract_msg_fields(msg)
         except Exception as exc:
-            logger.debug(f"[ChatHistoryService] Skipping unparseable history entry: {exc}")
+            logger.debug(
+                f"[ChatHistoryService] Skipping unparseable history entry: {exc}"
+            )
             continue
 
         msg_dict = {"role": role, "content": content, **meta}
 
         if role == "user":
-            if current_turn is not None and (current_turn.user_message or current_turn.responses):
+            if current_turn is not None and (
+                current_turn.user_message or current_turn.responses
+            ):
                 turns.append(current_turn)
             current_turn = ConversationTurn(user_message=msg_dict, responses=[])
         else:
@@ -115,7 +119,9 @@ def group_messages_into_turns(messages: list[Any]) -> list[ConversationTurn]:
             else:
                 current_turn.responses.append(msg_dict)
 
-    if current_turn is not None and (current_turn.user_message or current_turn.responses):
+    if current_turn is not None and (
+        current_turn.user_message or current_turn.responses
+    ):
         turns.append(current_turn)
 
     return turns
@@ -191,11 +197,13 @@ class ChatHistoryService:
             return []
 
         # 2. Window constraint: retain at most max_turns complete turns
-        limit_turns = (
+        raw_turns = getattr(settings, "chat_max_history_turns", None) or getattr(
+            settings, "chat_max_history", 10
+        )
+        limit_turns: int = (
             max_turns
             if max_turns is not None
-            else getattr(settings, "chat_max_history_turns", None)
-            or getattr(settings, "chat_max_history", 10)
+            else (int(raw_turns) if raw_turns is not None else 10)
         )
         if len(turns) > limit_turns:
             turns = turns[-limit_turns:]

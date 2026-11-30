@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createAuthFetch, shouldSkipAuthRefresh } from "../src/lib/auth.ts";
 
 // Mock localStorage implementation
 class MockLocalStorage {
@@ -172,4 +173,114 @@ test("Token exposure check: error objects or fallbacks do not log plain token co
   const outputString = JSON.stringify(loggedOutputs);
   assert.equal(outputString.includes("secret_refresh_value"), false);
   assert.equal(outputString.includes("secret_access"), false);
+});
+
+test("Login 401 does not trigger refresh or page redirect", async () => {
+  const storage = new MockLocalStorage();
+  const auth = createAuthHelper(storage);
+  let calls = [];
+  let redirectCount = 0;
+
+  const authFetch = createAuthFetch({
+    apiBase: "http://localhost:8000/api/v1",
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      return new Response(JSON.stringify({ error: { message: "Invalid credentials" } }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    getAccessToken: auth.getAccessToken,
+    getRefreshToken: auth.getRefreshToken,
+    setTokens: auth.setTokens,
+    clearTokens: auth.clearTokens,
+    onAuthFailure: () => {
+      redirectCount += 1;
+    },
+  });
+
+  assert.equal(shouldSkipAuthRefresh("/auth/login"), true);
+  const resp = await authFetch("/auth/login", { method: "POST", body: "{}" });
+  assert.equal(resp.status, 401);
+  assert.equal(calls.length, 1);
+  assert.equal(redirectCount, 0);
+});
+
+test("Authenticated 401 triggers single silent refresh and retries request seamlessly", async () => {
+  const storage = new MockLocalStorage();
+  const auth = createAuthHelper(storage);
+  auth.setTokens("expired_access", "valid_refresh");
+
+  const calls = [];
+  let redirectCount = 0;
+
+  const authFetch = createAuthFetch({
+    apiBase: "http://localhost:8000/api/v1",
+    fetchImpl: async (url, opts = {}) => {
+      const urlStr = String(url);
+      calls.push({ url: urlStr, auth: opts.headers?.Authorization });
+      if (urlStr.endsWith("/auth/refresh")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh_access",
+            refresh_token: "fresh_refresh",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (opts.headers?.Authorization === "Bearer expired_access") {
+        return new Response(JSON.stringify({ error: { message: "Token expired" } }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ id: "user-1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    getAccessToken: auth.getAccessToken,
+    getRefreshToken: auth.getRefreshToken,
+    setTokens: auth.setTokens,
+    clearTokens: auth.clearTokens,
+    onAuthFailure: () => {
+      redirectCount += 1;
+    },
+  });
+
+  const resp = await authFetch("/users/me");
+  assert.equal(resp.status, 200);
+  assert.equal(auth.getAccessToken(), "fresh_access");
+  assert.equal(auth.getRefreshToken(), "fresh_refresh");
+  assert.equal(redirectCount, 0);
+  assert.equal(calls.length, 3);
+});
+
+test("Failed refresh clears tokens and triggers auth failure redirect once", async () => {
+  const storage = new MockLocalStorage();
+  const auth = createAuthHelper(storage);
+  auth.setTokens("expired_access", "revoked_refresh");
+
+  let redirectCount = 0;
+  const authFetch = createAuthFetch({
+    apiBase: "http://localhost:8000/api/v1",
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ error: { message: "Revoked" } }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    getAccessToken: auth.getAccessToken,
+    getRefreshToken: auth.getRefreshToken,
+    setTokens: auth.setTokens,
+    clearTokens: auth.clearTokens,
+    onAuthFailure: () => {
+      redirectCount += 1;
+    },
+  });
+
+  const resp = await authFetch("/users/me");
+  assert.equal(resp.status, 401);
+  assert.equal(auth.getAccessToken(), null);
+  assert.equal(auth.getRefreshToken(), null);
+  assert.equal(redirectCount, 1);
 });

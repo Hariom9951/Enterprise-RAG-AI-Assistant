@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.config.settings import settings
+from app.db.url_utils import prepare_async_engine_url_and_connect_args
 from app.models.document import Document
 from app.tasks.celery_app import celery_app
 
@@ -34,11 +35,16 @@ _WorkerSession = None
 def _get_worker_session_maker() -> async_sessionmaker[AsyncSession]:
     global _worker_engine, _WorkerSession
     if _WorkerSession is None:
-        _worker_engine = create_async_engine(
-            settings.database_url,
-            poolclass=NullPool,
-            echo=settings.debug,
+        db_url, connect_args = prepare_async_engine_url_and_connect_args(
+            settings.database_url
         )
+        engine_kwargs: dict[str, Any] = {
+            "poolclass": NullPool,
+            "echo": settings.debug,
+        }
+        if connect_args:
+            engine_kwargs["connect_args"] = connect_args
+        _worker_engine = create_async_engine(db_url, **engine_kwargs)
         _WorkerSession = async_sessionmaker(
             bind=_worker_engine,
             class_=AsyncSession,

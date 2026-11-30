@@ -289,8 +289,9 @@ async def generate_document_embeddings(
     # Check ownership
     await document_service.get_document_by_id(db, document_id, current_user.id)
 
-    # Trigger task in background
-    embed_document.delay(str(document_id))
+    # Trigger task in background and bind job owner for /jobs polling
+    task = embed_document.delay(str(document_id))
+    await document_service._bind_job_owner(task, current_user.id)
 
     return {"message": "Embedding generation task scheduled successfully."}
 

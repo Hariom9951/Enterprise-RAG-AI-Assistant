@@ -6,6 +6,7 @@ Exposes CRUD endpoints for conversations and Server-Sent Events (SSE) streaming.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -122,6 +123,50 @@ async def delete_chat_session(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _create_chat_streaming_response(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user_id: uuid.UUID,
+    payload: ChatMessageRequest,
+) -> StreamingResponse:
+    """Wrap chat SSE streaming with unified headers and exception-to-SSE translation."""
+
+    async def sse_generator() -> AsyncGenerator[str, None]:
+        try:
+            async for chunk in chat_service.execute_chat_stream(
+                db=db,
+                session_id=session_id,
+                user_id=user_id,
+                question=payload.question,
+                provider_name=payload.provider,
+                model_name=payload.model,
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens,
+                use_reranker=payload.use_reranker,
+                threshold=payload.threshold,
+                top_k=payload.top_k,
+            ):
+                yield chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_line = (
+                " ".join(str(exc).splitlines()).strip()
+                or "Unexpected chat streaming error."
+            )
+            yield f"event: error\ndata: {err_line}\n\n"
+
+    return StreamingResponse(
+        sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/session/{session_id}/message")
 async def chat_message_stream(
     session_id: uuid.UUID,
@@ -139,30 +184,11 @@ async def chat_message_stream(
             detail="Conversation session not found or unauthorized.",
         )
 
-    async def sse_generator() -> AsyncGenerator[str, None]:
-        async for chunk in chat_service.execute_chat_stream(
-            db=db,
-            session_id=session_id,
-            user_id=current_user.id,
-            question=payload.question,
-            provider_name=payload.provider,
-            model_name=payload.model,
-            temperature=payload.temperature,
-            max_tokens=payload.max_tokens,
-            use_reranker=payload.use_reranker,
-            threshold=payload.threshold,
-            top_k=payload.top_k,
-        ):
-            yield chunk
-
-    return StreamingResponse(
-        sse_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    return _create_chat_streaming_response(
+        db=db,
+        session_id=session_id,
+        user_id=current_user.id,
+        payload=payload,
     )
 
 
@@ -180,28 +206,9 @@ async def chat_global_stream(
         db, user_id=current_user.id, title="New Conversation"
     )
 
-    async def sse_generator() -> AsyncGenerator[str, None]:
-        async for chunk in chat_service.execute_chat_stream(
-            db=db,
-            session_id=session.id,
-            user_id=current_user.id,
-            question=payload.question,
-            provider_name=payload.provider,
-            model_name=payload.model,
-            temperature=payload.temperature,
-            max_tokens=payload.max_tokens,
-            use_reranker=payload.use_reranker,
-            threshold=payload.threshold,
-            top_k=payload.top_k,
-        ):
-            yield chunk
-
-    return StreamingResponse(
-        sse_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    return _create_chat_streaming_response(
+        db=db,
+        session_id=session.id,
+        user_id=current_user.id,
+        payload=payload,
     )

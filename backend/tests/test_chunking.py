@@ -15,10 +15,12 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config.settings import settings
 from app.models.chunk import Chunk
 from app.models.document import Document
 from app.models.user import User
 from app.services.chunking_service import ChunkingService
+from app.services.embedding_service import EmbeddingService
 from app.tasks.document_tasks import process_document
 from tests.test_documents import _register_and_login
 
@@ -104,6 +106,7 @@ class TestChunkingIntegration:
         self,
         client: AsyncClient,
         db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # 1. Register and login
         token = await _register_and_login(client, "chunktest@example.com")
@@ -144,7 +147,13 @@ class TestChunkingIntegration:
         db_session.add(doc)
         await db_session.commit()
 
-        # 3. Trigger eager Celery task execution (extraction + chunking)
+        # 3. Mock deterministic embeddings and trigger eager Celery task execution
+        async def mock_embed_batch(
+            _self: EmbeddingService, texts: list[str]
+        ) -> list[list[float]]:
+            return [[0.1] * settings.vector_dimension for _ in texts]
+
+        monkeypatch.setattr(EmbeddingService, "embed_batch", mock_embed_batch)
         task_res = process_document(str(doc_id))
         assert task_res["status"] == "success"
 

@@ -23,7 +23,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-
 # =============================================================================
 # Enumerations
 # =============================================================================
@@ -93,9 +92,7 @@ TRANSCRIPT_PATTERN: re.Pattern[str] = re.compile(
 SSN_PATTERN: re.Pattern[str] = re.compile(
     r"\b(?!000|666|9\d{2})\d{3}[- ](?!00)\d{2}[- ](?!0000)\d{4}\b"
 )
-CARD_PATTERN: re.Pattern[str] = re.compile(
-    r"\b(?:\d{4}[- ]){3}\d{4}\b"
-)
+CARD_PATTERN: re.Pattern[str] = re.compile(r"\b(?:\d{4}[- ]){3}\d{4}\b")
 
 
 def validate_safe_memory_content(content: str) -> str:
@@ -111,7 +108,9 @@ def validate_safe_memory_content(content: str) -> str:
     if not cleaned:
         raise ValueError("Memory content cannot be empty or whitespace only.")
     if len(cleaned) > 2000:
-        raise ValueError("Memory content exceeds the maximum limit of 2,000 characters.")
+        raise ValueError(
+            "Memory content exceeds the maximum limit of 2,000 characters."
+        )
 
     # 1. Reject raw multi-turn conversation transcripts
     if TRANSCRIPT_PATTERN.search(cleaned):
@@ -202,7 +201,9 @@ class UserMemoryUpdate(BaseModel):
     @model_validator(mode="after")
     def verify_at_least_one_field(self) -> UserMemoryUpdate:
         if self.content is None and self.memory_type is None:
-            raise ValueError("At least one of 'content' or 'memory_type' must be provided.")
+            raise ValueError(
+                "At least one of 'content' or 'memory_type' must be provided."
+            )
         return self
 
 
@@ -254,7 +255,9 @@ class ExplicitMemoryResult(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    status: MemoryCreationStatus = Field(description="Outcome status of the creation request.")
+    status: MemoryCreationStatus = Field(
+        description="Outcome status of the creation request."
+    )
     memory: UserMemoryResponse | None = Field(
         default=None, description="The created memory if successful."
     )

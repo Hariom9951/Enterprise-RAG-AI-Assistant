@@ -106,6 +106,13 @@ def classify_error(
             return SafeErrorCategory.INJECTION_DETECTED.value
         if "permission" in err_lower or "admin privileges" in err_lower:
             return SafeErrorCategory.PERMISSION_DENIED.value
+        if (
+            "no github connection" in err_lower
+            or "not connected" in err_lower
+            or "connection is inactive" in err_lower
+            or "authorization failed" in err_lower
+        ):
+            return SafeErrorCategory.PERMISSION_DENIED.value
         if "not registered" in err_lower or "not found" in err_lower:
             return SafeErrorCategory.UNREGISTERED_TOOL.value
         if (
@@ -213,19 +220,7 @@ class AgentMetricsRegistry:
         self, tool_name: str, outcome: str, duration_ms: float
     ) -> None:
         """Record a tool execution with bounded tool name and outcome labels."""
-        safe_tool = (
-            tool_name
-            if tool_name
-            in (
-                "semantic_search",
-                "document_lookup",
-                "citation",
-                "conversation_history",
-                "slow_tool",
-                "echo",
-            )
-            else "other"
-        )
+        safe_tool = tool_name if tool_name in VALID_TOOLS else "other"
         safe_outcome = (
             outcome if outcome in ("success", "failure", "timeout") else "failure"
         )
@@ -378,6 +373,10 @@ VALID_TOOLS: frozenset[str] = frozenset(
         "document_lookup",
         "citation",
         "conversation_history",
+        "github_search",
+        "gmail_search",
+        "google_drive_search",
+        "linkedin_profile",
         "slow_tool",
         "echo",
     }

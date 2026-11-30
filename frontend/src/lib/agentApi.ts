@@ -4,10 +4,7 @@
  * Typed client for the Phase 11 Agent endpoints.
  */
 
-import { getAccessToken } from "@/lib/auth";
-
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+import { authorizedFetch } from "@/lib/api";
 
 // =============================================================================
 // Type Definitions
@@ -22,6 +19,7 @@ export interface AgentToolCallResponse {
   retries: number;
   error: string | null;
   result_summary: string | null;
+  execution_mode?: string | null;
 }
 
 export interface AgentChatResponse {
@@ -37,6 +35,10 @@ export interface AgentChatResponse {
   model_name: string | null;
   success: boolean;
   error_message: string | null;
+  citations?: Array<Record<string, unknown>> | null;
+  confidence_score?: number | null;
+  reasoning_summary?: string | null;
+  retrieved_documents?: Array<Record<string, unknown>> | null;
 }
 
 export interface ToolParameter {
@@ -117,14 +119,7 @@ async function agentFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(options.headers as Record<string, string>),
-  };
-
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await authorizedFetch(path, options, true);
 
   if (!res.ok) {
     const body = await res.text();

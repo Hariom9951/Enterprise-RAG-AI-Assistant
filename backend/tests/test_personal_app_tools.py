@@ -26,11 +26,8 @@ Uses in-process AsyncMock and httpx MockTransport.
 
 from __future__ import annotations
 
-import json
 import uuid
-from datetime import UTC, datetime, timedelta
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -38,8 +35,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.agent_service import AgentService, ToolCallRecord
 from app.agents.base_tool import ToolResult
-from app.agents.mcp_adapter import MCP_TOOL_ALLOWLIST, MCPAdapter
-from app.agents.registry import ToolRegistry, get_registry
+from app.agents.mcp_adapter import MCP_TOOL_ALLOWLIST
+from app.agents.registry import get_registry
 from app.agents.tools.github_tool import (
     GitHubSearchTool,
     _parse_github_issue,
@@ -49,26 +46,22 @@ from app.agents.tools.gmail_tool import GmailSearchTool, _parse_gmail_message
 from app.agents.tools.google_drive_tool import GoogleDriveSearchTool, _parse_drive_file
 from app.agents.tools.jira_tool import (
     JiraSearchTool,
-    _parse_jira_issue,
-    _validate_cloud_id,
     _validate_jql,
 )
 from app.agents.tools.linkedin_tool import (
     LinkedInProfileTool,
     _parse_linkedin_userinfo,
 )
-from app.agents.tools.notion_tool import NotionSearchTool, _parse_notion_page
+from app.agents.tools.notion_tool import NotionSearchTool
 from app.agents.tools.personal_app_base import (
     ALLOWLISTED_HOSTS,
     MAX_RESULTS_PER_CALL,
-    REQUEST_TIMEOUT_SECONDS,
     PersonalAppBaseTool,
     ProviderItem,
     _build_http_client,
 )
 from app.models.oauth_models import VALID_PROVIDERS
 from app.schemas.oauth import OAuthProvider
-from app.services.oauth_vault_service import InactiveConnectionError
 
 # =============================================================================
 # Fixtures
@@ -166,16 +159,24 @@ def test_parse_gmail_message_normalization() -> None:
 
 
 @pytest.mark.asyncio
-async def test_gmail_search_caps_results(gmail_tool: GmailSearchTool, mock_db: AsyncMock) -> None:
+async def test_gmail_search_caps_results(
+    gmail_tool: GmailSearchTool, mock_db: AsyncMock
+) -> None:
     """GmailSearchTool must never return more than MAX_RESULTS_PER_CALL items."""
     with patch.object(
         PersonalAppBaseTool,
         "_get_bearer_token",
         AsyncMock(return_value=TEST_ACCESS_TOKEN),
     ):
+
         async def fake_fetch(self, params: dict, client: httpx.AsyncClient) -> list:
             return [
-                ProviderItem(provider="gmail", source_id=f"msg{i}", title=f"Subject {i}", excerpt=f"Snippet {i}")
+                ProviderItem(
+                    provider="gmail",
+                    source_id=f"msg{i}",
+                    title=f"Subject {i}",
+                    excerpt=f"Snippet {i}",
+                )
                 for i in range(10)
             ]
 
@@ -183,7 +184,9 @@ async def test_gmail_search_caps_results(gmail_tool: GmailSearchTool, mock_db: A
             with patch("app.agents.tools.personal_app_base._build_http_client") as mb:
                 mb.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
                 mb.return_value.__aexit__ = AsyncMock(return_value=False)
-                result = await gmail_tool.execute({"query": "test"}, TEST_USER_ID, mock_db)
+                result = await gmail_tool.execute(
+                    {"query": "test"}, TEST_USER_ID, mock_db
+                )
 
     assert result.success is True
     assert len(result.output) <= MAX_RESULTS_PER_CALL
@@ -285,7 +288,9 @@ async def test_drive_scope_guard_accepts_valid_scope(
             with patch("app.agents.tools.personal_app_base._build_http_client") as mb:
                 mb.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
                 mb.return_value.__aexit__ = AsyncMock(return_value=False)
-                result = await drive_tool.execute({"query": "roadmap"}, TEST_USER_ID, mock_db)
+                result = await drive_tool.execute(
+                    {"query": "roadmap"}, TEST_USER_ID, mock_db
+                )
 
     assert result.success is True
     assert len(result.output) == 1
@@ -351,6 +356,7 @@ async def test_github_search_rate_limit_handled(
         "_get_bearer_token",
         AsyncMock(return_value=TEST_ACCESS_TOKEN),
     ):
+
         async def fake_fetch(self, params: dict, client: httpx.AsyncClient) -> list:
             raise httpx.HTTPStatusError(
                 "429",
@@ -362,7 +368,9 @@ async def test_github_search_rate_limit_handled(
             with patch("app.agents.tools.personal_app_base._build_http_client") as mb:
                 mb.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
                 mb.return_value.__aexit__ = AsyncMock(return_value=False)
-                result = await github_tool.execute({"query": "bug"}, TEST_USER_ID, mock_db)
+                result = await github_tool.execute(
+                    {"query": "bug"}, TEST_USER_ID, mock_db
+                )
 
     assert result.success is False
     assert "rate limit" in result.error.lower() or "429" in result.error
@@ -389,7 +397,9 @@ def test_parse_linkedin_userinfo() -> None:
     assert "Jane Doe" in item.title
     assert "Authorized LinkedIn Profile" in item.excerpt
     assert "feed search" in item.excerpt  # Explains API limitation
-    assert item.source_url is None  # Must not guess or default to generic directory stub
+    assert (
+        item.source_url is None
+    )  # Must not guess or default to generic directory stub
     assert item.extra_metadata["verified_by_api"] is True
 
 
@@ -448,7 +458,9 @@ async def test_linkedin_manual_import_fallback(
     assert len(result.output) == 1
     item = result.output[0]
     assert "[Manual Import]" in item["title"]
-    assert "[User-Provided LinkedIn Content: Not verified by live API]" in item["excerpt"]
+    assert (
+        "[User-Provided LinkedIn Content: Not verified by live API]" in item["excerpt"]
+    )
     assert item["source_url"] is None
     assert item["provider"] == "linkedin"
     assert item["source_id"].startswith("linkedin:manual:")
@@ -593,7 +605,14 @@ def test_assemble_context_sequential_numbering() -> None:
         parameters={},
         result=ToolResult(
             success=True,
-            output=[{"document_name": "Handbook.pdf", "page_number": 1, "text": "Company handbook.", "score": 0.9}],
+            output=[
+                {
+                    "document_name": "Handbook.pdf",
+                    "page_number": 1,
+                    "text": "Company handbook.",
+                    "score": 0.9,
+                }
+            ],
         ),
     )
     github_rec = ToolCallRecord(
@@ -602,7 +621,14 @@ def test_assemble_context_sequential_numbering() -> None:
         parameters={},
         result=ToolResult(
             success=True,
-            output=[{"provider": "github", "title": "PR #99", "excerpt": "Fix memory leak", "source_url": "https://github.com/org/repo/pull/99"}],
+            output=[
+                {
+                    "provider": "github",
+                    "title": "PR #99",
+                    "excerpt": "Fix memory leak",
+                    "source_url": "https://github.com/org/repo/pull/99",
+                }
+            ],
         ),
     )
 
@@ -610,7 +636,10 @@ def test_assemble_context_sequential_numbering() -> None:
     context = service._assemble_context([rag_rec, github_rec])
 
     assert "[Source 1: Handbook.pdf, p.1" in context
-    assert "[Source 2 (github): PR #99 | link: https://github.com/org/repo/pull/99]" in context
+    assert (
+        "[Source 2 (github): PR #99 | link: https://github.com/org/repo/pull/99]"
+        in context
+    )
 
 
 def test_generate_citations_resolves_personal_app_sources() -> None:

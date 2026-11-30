@@ -32,7 +32,9 @@ from app.models.user import User
 from app.services.token_revocation_service import token_revocation_service
 
 
-async def _create_user(client: AsyncClient, email: str, password: str = "SecurePass123!") -> dict:
+async def _create_user(
+    client: AsyncClient, email: str, password: str = "SecurePass123!"
+) -> dict:
     """Helper to register and login a test user."""
     reg_resp = await client.post(
         "/api/v1/auth/register",
@@ -61,9 +63,13 @@ async def _create_user(client: AsyncClient, email: str, password: str = "SecureP
 class TestImmediateAccessTokenRevocation:
     """Test suite for immediate access-token invalidation upon family compromise."""
 
-    async def test_access_token_includes_family_id_claim(self, client: AsyncClient) -> None:
+    async def test_access_token_includes_family_id_claim(
+        self, client: AsyncClient
+    ) -> None:
         """Login and refresh tokens embed the family_id claim matching the tracked database record."""
-        tokens = await _create_user(client, f"family_claim_{uuid.uuid4().hex[:6]}@example.com")
+        tokens = await _create_user(
+            client, f"family_claim_{uuid.uuid4().hex[:6]}@example.com"
+        )
         access_token = tokens["access_token"]
         refresh_token = tokens["refresh_token"]
 
@@ -87,7 +93,9 @@ class TestImmediateAccessTokenRevocation:
         self, client: AsyncClient
     ) -> None:
         """An access token from a compromised family is rejected immediately once token replay is detected."""
-        tokens = await _create_user(client, f"replay_revocation_{uuid.uuid4().hex[:6]}@example.com")
+        tokens = await _create_user(
+            client, f"replay_revocation_{uuid.uuid4().hex[:6]}@example.com"
+        )
         a1 = tokens["access_token"]
         r1 = tokens["refresh_token"]
 
@@ -105,7 +113,6 @@ class TestImmediateAccessTokenRevocation:
         )
         assert ref_resp.status_code == 200
         a2 = ref_resp.json()["access_token"]
-        r2 = ref_resp.json()["refresh_token"]
 
         # 3. Attacker replays consumed R1
         replay_resp = await client.post(
@@ -113,7 +120,10 @@ class TestImmediateAccessTokenRevocation:
             json={"refresh_token": r1},
         )
         assert replay_resp.status_code == 401
-        assert "All sessions in this family have been revoked" in replay_resp.json()["error"]["message"]
+        assert (
+            "All sessions in this family have been revoked"
+            in replay_resp.json()["error"]["message"]
+        )
 
         # 4. Critical Security Check: A2 (minted in the compromised family) MUST BE REJECTED IMMEDIATELY!
         me_after_replay = await client.get(
@@ -135,12 +145,16 @@ class TestImmediateAccessTokenRevocation:
     ) -> None:
         """Revoking one family due to replay does NOT affect unrelated users or families."""
         # Session 1 (User 1)
-        tokens1 = await _create_user(client, f"victim_{uuid.uuid4().hex[:6]}@example.com")
+        tokens1 = await _create_user(
+            client, f"victim_{uuid.uuid4().hex[:6]}@example.com"
+        )
         a1 = tokens1["access_token"]
         r1 = tokens1["refresh_token"]
 
         # Session 2 (User 2 - completely unrelated)
-        tokens2 = await _create_user(client, f"innocent_{uuid.uuid4().hex[:6]}@example.com")
+        tokens2 = await _create_user(
+            client, f"innocent_{uuid.uuid4().hex[:6]}@example.com"
+        )
         a2 = tokens2["access_token"]
 
         # Rotate Session 1: R1 -> R1_child
@@ -175,7 +189,9 @@ class TestImmediateAccessTokenRevocation:
         self, client: AsyncClient, db_session: AsyncSession
     ) -> None:
         """When Redis is down, revocation checks fall back to PostgreSQL: compromised tokens are rejected, uncompromised tokens succeed."""
-        tokens = await _create_user(client, f"redis_fallback_{uuid.uuid4().hex[:6]}@example.com")
+        tokens = await _create_user(
+            client, f"redis_fallback_{uuid.uuid4().hex[:6]}@example.com"
+        )
         access_token = tokens["access_token"]
         payload = decode_token(access_token)
         family_id = uuid.UUID(payload["family_id"])
@@ -183,7 +199,9 @@ class TestImmediateAccessTokenRevocation:
         # Case A: Family is not revoked in DB, but Redis throws ConnectionError
         with patch.object(token_revocation_service, "_get_redis") as mock_redis_getter:
             mock_redis = AsyncMock()
-            mock_redis.exists.side_effect = RedisConnectionError("Redis connection refused")
+            mock_redis.exists.side_effect = RedisConnectionError(
+                "Redis connection refused"
+            )
             mock_redis_getter.return_value = mock_redis
 
             # Request should succeed via DB fallback because family is clean
@@ -205,7 +223,9 @@ class TestImmediateAccessTokenRevocation:
         # With Redis STILL DOWN, the compromised token MUST BE REJECTED via DB fallback
         with patch.object(token_revocation_service, "_get_redis") as mock_redis_getter:
             mock_redis = AsyncMock()
-            mock_redis.exists.side_effect = RedisConnectionError("Redis connection refused")
+            mock_redis.exists.side_effect = RedisConnectionError(
+                "Redis connection refused"
+            )
             mock_redis_getter.return_value = mock_redis
 
             resp_revoked = await client.get(
@@ -244,7 +264,9 @@ class TestImmediateAccessTokenRevocation:
         assert resp.status_code == 200
         assert resp.json()["email"] == user.email
 
-    async def test_malformed_family_id_rejected_safely(self, client: AsyncClient) -> None:
+    async def test_malformed_family_id_rejected_safely(
+        self, client: AsyncClient
+    ) -> None:
         """Access token containing a malformed family_id claim is safely rejected with 401."""
         malformed_token = create_access_token(
             subject=str(uuid.uuid4()),
@@ -258,9 +280,13 @@ class TestImmediateAccessTokenRevocation:
         assert resp.status_code == 401
         assert "Invalid token claims" in resp.json()["error"]["message"]
 
-    async def test_logout_immediately_revokes_access_token(self, client: AsyncClient) -> None:
+    async def test_logout_immediately_revokes_access_token(
+        self, client: AsyncClient
+    ) -> None:
         """Calling /api/v1/auth/logout with a refresh token immediately revokes its active access token."""
-        tokens = await _create_user(client, f"logout_revocation_{uuid.uuid4().hex[:6]}@example.com")
+        tokens = await _create_user(
+            client, f"logout_revocation_{uuid.uuid4().hex[:6]}@example.com"
+        )
         access_token = tokens["access_token"]
         refresh_token = tokens["refresh_token"]
 
@@ -298,7 +324,9 @@ class TestImmediateAccessTokenRevocation:
             fam_id = uuid.uuid4()
 
             # Revoke with custom 60-second TTL
-            success = await test_service.revoke_family(fam_id, reason="test_expiry", ttl_seconds=60)
+            success = await test_service.revoke_family(
+                fam_id, reason="test_expiry", ttl_seconds=60
+            )
             assert success is True
             mock_redis.set.assert_awaited_once()
             _, kwargs = mock_redis.set.call_args
@@ -313,8 +341,9 @@ class TestImmediateAccessTokenRevocation:
     ) -> None:
         """Scenario 1: PostgreSQL revocation succeeds, but writing the Redis marker fails.
         Access token MUST still be rejected on subsequent requests via database verification."""
-        tokens = await _create_user(client, f"write_fail_{uuid.uuid4().hex[:6]}@example.com")
-        a1 = tokens["access_token"]
+        tokens = await _create_user(
+            client, f"write_fail_{uuid.uuid4().hex[:6]}@example.com"
+        )
         r1 = tokens["refresh_token"]
 
         # Rotate r1 -> r2
@@ -323,9 +352,13 @@ class TestImmediateAccessTokenRevocation:
         a2 = ref_resp.json()["access_token"]
 
         # Simulate Redis write failure during replay detection
-        with patch.object(token_revocation_service, "revoke_family", return_value=False) as mock_revoke:
+        with patch.object(
+            token_revocation_service, "revoke_family", return_value=False
+        ) as mock_revoke:
             # Trigger replay: PostgreSQL revocation succeeds, but Redis write fails
-            replay_resp = await client.post("/api/v1/auth/refresh", json={"refresh_token": r1})
+            replay_resp = await client.post(
+                "/api/v1/auth/refresh", json={"refresh_token": r1}
+            )
             assert replay_resp.status_code == 401
             assert mock_revoke.called
 
@@ -342,7 +375,9 @@ class TestImmediateAccessTokenRevocation:
     ) -> None:
         """Scenario 2: Redis marker lookup succeeds and returns absent (exists=0),
         but PostgreSQL family is already revoked. Must reject token and heal Redis."""
-        tokens = await _create_user(client, f"absent_heal_{uuid.uuid4().hex[:6]}@example.com")
+        tokens = await _create_user(
+            client, f"absent_heal_{uuid.uuid4().hex[:6]}@example.com"
+        )
         access_token = tokens["access_token"]
         payload = decode_token(access_token)
         family_id = uuid.UUID(payload["family_id"])
@@ -361,7 +396,9 @@ class TestImmediateAccessTokenRevocation:
         mock_redis.exists = AsyncMock(return_value=0)
         mock_redis.set = AsyncMock(return_value=True)
 
-        with patch.object(token_revocation_service, "_get_redis", return_value=mock_redis):
+        with patch.object(
+            token_revocation_service, "_get_redis", return_value=mock_redis
+        ):
             resp = await client.get(
                 "/api/v1/users/me",
                 headers={"Authorization": f"Bearer {access_token}"},
@@ -377,11 +414,15 @@ class TestImmediateAccessTokenRevocation:
         """Scenario 3: Redis raises exception during exists() lookup.
         Clean session succeeds (no global DoS), revoked session is rejected."""
         # 1. Clean session
-        tokens_clean = await _create_user(client, f"clean_{uuid.uuid4().hex[:6]}@example.com")
+        tokens_clean = await _create_user(
+            client, f"clean_{uuid.uuid4().hex[:6]}@example.com"
+        )
         a_clean = tokens_clean["access_token"]
 
         # 2. Revoked session
-        tokens_rev = await _create_user(client, f"rev_{uuid.uuid4().hex[:6]}@example.com")
+        tokens_rev = await _create_user(
+            client, f"rev_{uuid.uuid4().hex[:6]}@example.com"
+        )
         a_rev = tokens_rev["access_token"]
         payload_rev = decode_token(a_rev)
         fam_rev = uuid.UUID(payload_rev["family_id"])
@@ -396,9 +437,13 @@ class TestImmediateAccessTokenRevocation:
 
         # Redis connection error on exists
         mock_redis = AsyncMock()
-        mock_redis.exists.side_effect = RedisConnectionError("Redis connection dropped during lookup")
+        mock_redis.exists.side_effect = RedisConnectionError(
+            "Redis connection dropped during lookup"
+        )
 
-        with patch.object(token_revocation_service, "_get_redis", return_value=mock_redis):
+        with patch.object(
+            token_revocation_service, "_get_redis", return_value=mock_redis
+        ):
             # Clean session MUST authenticate successfully
             resp_clean = await client.get(
                 "/api/v1/users/me",
@@ -438,7 +483,9 @@ class TestImmediateAccessTokenRevocation:
         mock_redis.exists = AsyncMock(return_value=0)
         mock_redis.set = AsyncMock(return_value=True)
 
-        with patch.object(token_revocation_service, "_get_redis", return_value=mock_redis):
+        with patch.object(
+            token_revocation_service, "_get_redis", return_value=mock_redis
+        ):
             resp = await client.get(
                 "/api/v1/users/me",
                 headers={"Authorization": f"Bearer {a}"},
@@ -451,7 +498,9 @@ class TestImmediateAccessTokenRevocation:
     ) -> None:
         """Scenario 6: A Redis marker expires from cache, but the access token is presented
         before its natural JWT expiration. Verification ensures it is rejected."""
-        tokens = await _create_user(client, f"exp_marker_{uuid.uuid4().hex[:6]}@example.com")
+        tokens = await _create_user(
+            client, f"exp_marker_{uuid.uuid4().hex[:6]}@example.com"
+        )
         a = tokens["access_token"]
         payload = decode_token(a)
         family_id = uuid.UUID(payload["family_id"])
@@ -470,11 +519,12 @@ class TestImmediateAccessTokenRevocation:
         mock_redis.exists = AsyncMock(return_value=0)
         mock_redis.set = AsyncMock(return_value=True)
 
-        with patch.object(token_revocation_service, "_get_redis", return_value=mock_redis):
+        with patch.object(
+            token_revocation_service, "_get_redis", return_value=mock_redis
+        ):
             resp = await client.get(
                 "/api/v1/users/me",
                 headers={"Authorization": f"Bearer {a}"},
             )
             assert resp.status_code == 401
             assert "Session has been revoked" in resp.json()["error"]["message"]
-

@@ -9,10 +9,8 @@ Mocked infrastructure only — zero live network requests to GitHub or external 
 
 from __future__ import annotations
 
-import json
 import uuid
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -23,11 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.tools.github_tool import GitHubSearchTool
-from app.config.settings import Settings, settings
+from app.config.settings import settings
 from app.core.security import create_access_token, hash_password
-from app.models.oauth_models import VALID_PROVIDERS, UserConnectedApp
+from app.models.oauth_models import UserConnectedApp
 from app.models.user import User
-from app.schemas.oauth import OAuthConnectionStatus
 from app.services.github_oauth_service import (
     GITHUB_ACCESS_TOKEN_URL,
     GITHUB_AUTHORIZE_URL,
@@ -40,16 +37,9 @@ from app.services.github_oauth_service import (
     github_oauth_service,
 )
 from app.services.oauth_state_service import (
-    OAuthStateCreationResult,
-    OAuthStateData,
-    OAuthStateMismatchError,
-    OAuthStateReplayOrNotFoundError,
-    OAuthStateService,
-    OAuthStateStorageError,
     oauth_state_service,
 )
 from app.services.oauth_vault_service import InactiveConnectionError, OAuthVaultService
-
 
 # =============================================================================
 # Test Helpers & Fixtures
@@ -86,17 +76,13 @@ class MockRedisStateStore:
     def __init__(self) -> None:
         self._store: dict[str, str] = {}
 
-    async def set(
-        self, key: str, value: str, ex: int | None = None
-    ) -> None:
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self._store[key] = value
 
     async def get(self, key: str) -> str | None:
         return self._store.get(key)
 
-    async def eval(
-        self, script: str, numkeys: int, key: str
-    ) -> str | None:
+    async def eval(self, script: str, numkeys: int, key: str) -> str | None:
         # Atomic GETDEL
         return self._store.pop(key, None)
 
@@ -206,6 +192,7 @@ class TestGitHubConfigurationAndAuthUrl:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         mock_redis = MockRedisStateStore()
         monkeypatch.setattr(oauth_state_service, "_redis", mock_redis)
@@ -235,6 +222,7 @@ class TestGitHubConfigurationAndAuthUrl:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         mock_redis = MockRedisStateStore()
         monkeypatch.setattr(oauth_state_service, "_redis", mock_redis)
@@ -261,6 +249,7 @@ class TestGitHubConfigurationAndAuthUrl:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         res = await client.get(
             "/api/v1/oauth/github/authorize?frontend_redirect_url=https://attacker.example.com",
@@ -567,6 +556,7 @@ class TestGitHubCallbackEndpointSecurity:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         state_res = await oauth_state_service.create_state(
             user_id=user.id, provider="github"
@@ -618,6 +608,7 @@ class TestGitHubCallbackEndpointSecurity:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         # User A initiates authorization
         state_res = await oauth_state_service.create_state(
@@ -643,6 +634,7 @@ class TestGitHubCallbackEndpointSecurity:
         """If Redis is down during callback, fails closed with 503 Service Unavailable."""
         user = await _create_test_user(db_session, "gh_redis_down@example.com")
         broken_redis = MagicMock()
+        broken_redis.connection_pool = None
         broken_redis.eval = AsyncMock(side_effect=OSError("Redis connection refused"))
         monkeypatch.setattr(oauth_state_service, "_redis", broken_redis)
 
@@ -669,6 +661,7 @@ class TestGitHubCallbackEndpointSecurity:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         state_res = await oauth_state_service.create_state(
             user_id=user.id,
@@ -994,6 +987,7 @@ class TestGitHubOAuthAccountLinkingRemediation:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         state_res = await oauth_state_service.create_state(
             user_id=user.id,
@@ -1003,7 +997,9 @@ class TestGitHubOAuthAccountLinkingRemediation:
 
         # Mock exchange to assert it is NEVER called
         mock_exchange = AsyncMock()
-        monkeypatch.setattr(github_oauth_service, "exchange_code_for_token", mock_exchange)
+        monkeypatch.setattr(
+            github_oauth_service, "exchange_code_for_token", mock_exchange
+        )
 
         res = await client.get(
             f"/api/v1/oauth/github/callback?code=gh_code_123&state={state_res.state}&redirect=true",
@@ -1046,6 +1042,7 @@ class TestGitHubOAuthAccountLinkingRemediation:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         # User A creates state
         state_res = await oauth_state_service.create_state(
@@ -1094,6 +1091,7 @@ class TestGitHubOAuthAccountLinkingRemediation:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         state_res = await oauth_state_service.create_state(
             user_id=user.id,
@@ -1150,6 +1148,7 @@ class TestGitHubOAuthAccountLinkingRemediation:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         state_res = await oauth_state_service.create_state(
             user_id=user.id, provider="github"
@@ -1229,6 +1228,7 @@ class TestGitHubOAuthAccountLinkingRemediation:
         monkeypatch.setattr(
             settings, "github_client_secret", SecretStr("gh_test_secret")
         )
+        monkeypatch.setattr(settings, "frontend_url", "")
 
         state_res = await oauth_state_service.create_state(
             user_id=user.id, provider="github"
@@ -1323,7 +1323,9 @@ class TestGitHubOAuthAccountLinkingRemediation:
             json={"message": "Bad credentials"},
             request=mock_request,
         )
-        err = httpx.HTTPStatusError("401 Unauthorized", request=mock_request, response=mock_response)
+        err = httpx.HTTPStatusError(
+            "401 Unauthorized", request=mock_request, response=mock_response
+        )
 
         with patch("httpx.AsyncClient.get", side_effect=err):
             result = await tool._run(
@@ -1352,12 +1354,430 @@ class TestGitHubOAuthAccountLinkingRemediation:
         assert settings.github_scopes_list == ["public_repo", "read:user"]
 
         monkeypatch.setattr(settings, "github_client_id", "test_id")
-        monkeypatch.setattr(
-            settings, "github_client_secret", SecretStr("test_secret")
-        )
+        monkeypatch.setattr(settings, "github_client_secret", SecretStr("test_secret"))
         svc = GitHubOAuthService()
         auth_url = svc.get_authorization_url(
             state="test_state_12345",
             redirect_uri="http://localhost:8000/callback",
         )
         assert "scope=public_repo+read%3Auser" in auth_url
+
+
+# =============================================================================
+# 7. Multi-User Isolation, Deployment Redirects & Config Validation Tests
+# =============================================================================
+
+
+class TestMultiUserAndDeploymentOAuth:
+    """Validates strict multi-user OAuth isolation, cross-origin redirects, and startup checks."""
+
+    @pytest.mark.asyncio
+    async def test_authorize_missing_client_secret_returns_503(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """GET /api/v1/oauth/github/authorize returns 503 if GITHUB_CLIENT_SECRET is missing."""
+        user = await _create_test_user(db_session, "gh_nosecret@example.com")
+        monkeypatch.setattr(settings, "github_client_id", "gh_client_only")
+        monkeypatch.setattr(settings, "github_client_secret", None)
+
+        res = await client.get(
+            "/api/v1/oauth/github/authorize",
+            headers=_auth_headers(user),
+        )
+        assert res.status_code == 503
+        assert "GITHUB_CLIENT_SECRET" in res.text
+
+    @pytest.mark.asyncio
+    async def test_callback_expired_or_unknown_state_rejected(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Expired or unknown OAuth state returns 400 and persists zero tokens."""
+        user = await _create_test_user(db_session, "gh_expired_state@example.com")
+        mock_redis = MockRedisStateStore()
+        monkeypatch.setattr(oauth_state_service, "_redis", mock_redis)
+
+        res = await client.post(
+            "/api/v1/oauth/github/callback",
+            json={"code": "gh_code_123", "state": "nonexistent_or_expired_state_123"},
+            headers=_auth_headers(user),
+        )
+        assert res.status_code == 400
+        assert "invalid, expired, or already consumed" in res.text.lower()
+
+        stmt = select(UserConnectedApp).where(UserConnectedApp.user_id == user.id)
+        db_res = await db_session.execute(stmt)
+        assert db_res.scalars().all() == []
+
+    @pytest.mark.asyncio
+    async def test_cross_origin_browser_handoff_and_frontend_url_fallback(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """
+        Cross-origin SPA redirect URLs (dev localhost:3000 or prod https://app.example.com)
+        are preserved across browser handoff and error redirects without exposing tokens.
+        """
+        user = await _create_test_user(db_session, "gh_cross_origin@example.com")
+        mock_redis = MockRedisStateStore()
+        monkeypatch.setattr(oauth_state_service, "_redis", mock_redis)
+        monkeypatch.setattr(settings, "github_client_id", "gh_test_id")
+        monkeypatch.setattr(
+            settings, "github_client_secret", SecretStr("gh_test_secret")
+        )
+        monkeypatch.setattr(settings, "frontend_url", "")
+        monkeypatch.setattr(
+            settings,
+            "allowed_origins",
+            ["http://localhost:3000", "https://app.nexusai.example.com"],
+        )
+
+        # 1. Explicit SPA origin in authorize request -> browser handoff returns to SPA origin
+        auth_res = await client.get(
+            "/api/v1/oauth/github/authorize?frontend_redirect_url=https://app.nexusai.example.com/settings",
+            headers=_auth_headers(user),
+        )
+        assert auth_res.status_code == 200
+        state_token = auth_res.json()["state"]
+
+        cb_res = await client.get(
+            f"/api/v1/oauth/github/callback?code=cb_code_1&state={state_token}&redirect=true",
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 303
+        loc = cb_res.headers["location"]
+        assert loc.startswith("https://app.nexusai.example.com/settings?")
+        assert "action=link" in loc
+        assert "gh_test_secret" not in loc
+
+        # 2. Provider error without state resolves relative '/settings' against FRONTEND_URL when set
+        monkeypatch.setattr(settings, "frontend_url", "https://app.nexusai.example.com")
+        err_res = await client.get(
+            "/api/v1/oauth/github/callback?error=access_denied&redirect=true",
+            follow_redirects=False,
+        )
+        assert err_res.status_code == 303
+        assert err_res.headers["location"].startswith(
+            "https://app.nexusai.example.com/settings?provider=github&status=error&error=access_denied"
+        )
+
+    def test_production_oauth_settings_validation(self) -> None:
+        """Production Settings enforces complete GitHub OAuth creds and HTTPS redirect origin."""
+        from pydantic import ValidationError
+
+        from app.config.settings import Settings
+
+        valid_secret = "a" * 32
+        valid_enc = "b4f8d9a2c1e67890abcdef1234567890b4f8d9a2c1e67890abcdef1234567890"
+
+        # Half-configured credentials rejected in production
+        with pytest.raises(
+            ValidationError, match="GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET"
+        ):
+            Settings(
+                environment="production",
+                secret_key=valid_secret,
+                encryption_master_key=valid_enc,
+                allowed_origins=["https://app.nexusai.example.com"],
+                github_client_id="gh_only_id",
+                github_client_secret=None,
+                oauth_redirect_base_url="https://api.nexusai.example.com",
+            )
+
+        # Localhost OAUTH_REDIRECT_BASE_URL rejected when GitHub OAuth enabled in production
+        with pytest.raises(
+            ValidationError, match="OAUTH_REDIRECT_BASE_URL must use a public https://"
+        ):
+            Settings(
+                environment="production",
+                secret_key=valid_secret,
+                encryption_master_key=valid_enc,
+                allowed_origins=["https://app.nexusai.example.com"],
+                github_client_id="gh_prod_id",
+                github_client_secret=SecretStr("gh_prod_secret"),
+                oauth_redirect_base_url="http://localhost:8000",
+            )
+
+        # Valid complete production config passes
+        prod_cfg = Settings(
+            environment="production",
+            secret_key=valid_secret,
+            encryption_master_key=valid_enc,
+            allowed_origins=["https://app.nexusai.example.com"],
+            github_client_id="gh_prod_id",
+            github_client_secret=SecretStr("gh_prod_secret"),
+            oauth_redirect_base_url="https://api.nexusai.example.com",
+            frontend_url="https://app.nexusai.example.com",
+        )
+        assert (
+            prod_cfg.get_oauth_callback_url("github")
+            == "https://api.nexusai.example.com/api/v1/oauth/github/callback"
+        )
+
+    @pytest.mark.asyncio
+    async def test_callback_missing_encryption_key_returns_503(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Missing ENCRYPTION_MASTER_KEY returns safe HTTP 503 during token vault store."""
+        user = await _create_test_user(db_session, "gh_no_enckey@example.com")
+        mock_redis = MockRedisStateStore()
+        monkeypatch.setattr(oauth_state_service, "_redis", mock_redis)
+        monkeypatch.setattr(settings, "github_client_id", "gh_test_id")
+        monkeypatch.setattr(
+            settings, "github_client_secret", SecretStr("gh_test_secret")
+        )
+        monkeypatch.setattr(settings, "frontend_url", "")
+        monkeypatch.delenv("ENCRYPTION_MASTER_KEY", raising=False)
+        monkeypatch.setattr(settings, "encryption_master_key", None)
+
+        state_res = await oauth_state_service.create_state(
+            user_id=user.id, provider="github"
+        )
+        monkeypatch.setattr(
+            github_oauth_service,
+            "exchange_code_for_token",
+            AsyncMock(
+                return_value={
+                    "access_token": "gho_temp_123",
+                    "refresh_token": None,
+                    "token_type": "bearer",
+                    "scopes": ["repo"],
+                    "expires_at": None,
+                }
+            ),
+        )
+
+        res = await client.post(
+            "/api/v1/oauth/github/callback",
+            json={"code": "code_123", "state": state_res.state},
+            headers=_auth_headers(user),
+        )
+        assert res.status_code == 503
+        assert "ENCRYPTION_MASTER_KEY" in res.text
+
+    @pytest.mark.asyncio
+    async def test_multi_user_github_oauth_isolation_and_reconnect(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """
+        Verify full multi-user lifecycle with one shared GitHub OAuth app:
+        1. User A and User B independently connect separate GitHub accounts.
+        2. Status listings and tool calls are strictly isolated per user; zero secrets leaked.
+        3. Disconnecting User A leaves User B connected and functional.
+        4. Reconnecting User A updates only User A without affecting User B.
+        """
+        user_a = await _create_test_user(db_session, "multi_a@example.com")
+        user_b = await _create_test_user(db_session, "multi_b@example.com")
+
+        mock_redis = MockRedisStateStore()
+        monkeypatch.setattr(oauth_state_service, "_redis", mock_redis)
+        monkeypatch.setattr(settings, "github_client_id", "shared_app_client_id")
+        monkeypatch.setattr(
+            settings, "github_client_secret", SecretStr("shared_app_client_secret")
+        )
+
+        # 1. Both users initiate authorize with the same shared NexusAI OAuth app
+        auth_a = await client.get(
+            "/api/v1/oauth/github/authorize?frontend_redirect_url=http://localhost:3000/settings",
+            headers=_auth_headers(user_a),
+        )
+        auth_b = await client.get(
+            "/api/v1/oauth/github/authorize?frontend_redirect_url=http://localhost:3000/settings",
+            headers=_auth_headers(user_b),
+        )
+        assert auth_a.status_code == 200
+        assert auth_b.status_code == 200
+        assert auth_a.json()["state"] != auth_b.json()["state"]
+
+        # Complete callback for User A
+        monkeypatch.setattr(
+            github_oauth_service,
+            "exchange_code_for_token",
+            AsyncMock(
+                return_value={
+                    "access_token": "gho_user_a_secret_token",
+                    "refresh_token": None,
+                    "token_type": "bearer",
+                    "scopes": ["repo"],
+                    "expires_at": None,
+                }
+            ),
+        )
+        cb_a = await client.post(
+            "/api/v1/oauth/github/callback",
+            json={"code": "code_for_a", "state": auth_a.json()["state"]},
+            headers=_auth_headers(user_a),
+        )
+        assert cb_a.status_code == 200
+        assert "gho_user_a_secret_token" not in cb_a.text
+
+        # Complete callback for User B
+        monkeypatch.setattr(
+            github_oauth_service,
+            "exchange_code_for_token",
+            AsyncMock(
+                return_value={
+                    "access_token": "gho_user_b_secret_token",
+                    "refresh_token": None,
+                    "token_type": "bearer",
+                    "scopes": ["repo"],
+                    "expires_at": None,
+                }
+            ),
+        )
+        cb_b = await client.post(
+            "/api/v1/oauth/github/callback",
+            json={"code": "code_for_b", "state": auth_b.json()["state"]},
+            headers=_auth_headers(user_b),
+        )
+        assert cb_b.status_code == 200
+        assert "gho_user_b_secret_token" not in cb_b.text
+
+        # 2. Verify each user sees ONLY their own connection metadata and zero tokens
+        list_a = await client.get(
+            "/api/v1/oauth/connections", headers=_auth_headers(user_a)
+        )
+        list_b = await client.get(
+            "/api/v1/oauth/connections", headers=_auth_headers(user_b)
+        )
+        assert list_a.status_code == 200
+        assert list_b.status_code == 200
+        assert list_a.json()["total"] == 1
+        assert list_b.json()["total"] == 1
+        assert (
+            list_a.json()["connections"][0]["id"]
+            != list_b.json()["connections"][0]["id"]
+        )
+        assert "gho_" not in list_a.text
+        assert "gho_" not in list_b.text
+        assert "shared_app_client_secret" not in list_a.text
+
+        # Verify tool uses each user's isolated decrypted token
+        tool = GitHubSearchTool()
+        vault = OAuthVaultService()
+        creds_a = await vault.get_decrypted_credentials(
+            db=db_session, user_id=user_a.id, provider="github"
+        )
+        creds_b = await vault.get_decrypted_credentials(
+            db=db_session, user_id=user_b.id, provider="github"
+        )
+        assert (
+            creds_a is not None and creds_a["access_token"] == "gho_user_a_secret_token"
+        )
+        assert (
+            creds_b is not None and creds_b["access_token"] == "gho_user_b_secret_token"
+        )
+
+        captured_auth_headers: list[str] = []
+
+        async def mock_send(request: httpx.Request, **kwargs: object) -> httpx.Response:
+            captured_auth_headers.append(request.headers.get("Authorization", ""))
+            return httpx.Response(status_code=200, json={"items": []}, request=request)
+
+        with patch("httpx.AsyncClient.send", side_effect=mock_send):
+            res_tool_a = await tool._run(
+                {"query": "alpha", "search_type": "issues"},
+                user_id=user_a.id,
+                db=db_session,
+            )
+            res_tool_b = await tool._run(
+                {"query": "beta", "search_type": "issues"},
+                user_id=user_b.id,
+                db=db_session,
+            )
+
+        assert res_tool_a.success is True
+        assert res_tool_b.success is True
+        assert captured_auth_headers == [
+            "Bearer gho_user_a_secret_token",
+            "Bearer gho_user_b_secret_token",
+        ]
+
+        # 3. Disconnect User A -> User B stays connected and functional
+        disc_a = await client.post(
+            "/api/v1/oauth/github/disconnect", headers=_auth_headers(user_a)
+        )
+        assert disc_a.status_code == 200 and disc_a.json()["success"] is True
+
+        list_a_after_disc = await client.get(
+            "/api/v1/oauth/connections", headers=_auth_headers(user_a)
+        )
+        list_b_after_disc = await client.get(
+            "/api/v1/oauth/connections", headers=_auth_headers(user_b)
+        )
+        assert (
+            list_a_after_disc.json()["connections"][0]["connection_status"] == "revoked"
+        )
+        assert (
+            list_b_after_disc.json()["connections"][0]["connection_status"]
+            == "connected"
+        )
+
+        res_tool_a_revoked = await tool._run(
+            {"query": "alpha", "search_type": "issues"},
+            user_id=user_a.id,
+            db=db_session,
+        )
+        assert res_tool_a_revoked.success is False
+        assert "revoked" in (res_tool_a_revoked.error or "").lower()
+
+        creds_b_still_ok = await vault.get_decrypted_credentials(
+            db=db_session, user_id=user_b.id, provider="github"
+        )
+        assert (
+            creds_b_still_ok is not None
+            and creds_b_still_ok["access_token"] == "gho_user_b_secret_token"
+        )
+
+        # 4. User A reconnects -> only User A updates, User B unchanged
+        reauth_a = await client.get(
+            "/api/v1/oauth/github/authorize", headers=_auth_headers(user_a)
+        )
+        assert reauth_a.status_code == 200
+        monkeypatch.setattr(
+            github_oauth_service,
+            "exchange_code_for_token",
+            AsyncMock(
+                return_value={
+                    "access_token": "gho_user_a_reconnected_token",
+                    "refresh_token": None,
+                    "token_type": "bearer",
+                    "scopes": ["repo"],
+                    "expires_at": None,
+                }
+            ),
+        )
+        cb_a_re = await client.post(
+            "/api/v1/oauth/github/callback",
+            json={"code": "code_re_a", "state": reauth_a.json()["state"]},
+            headers=_auth_headers(user_a),
+        )
+        assert cb_a_re.status_code == 200
+
+        creds_a_new = await vault.get_decrypted_credentials(
+            db=db_session, user_id=user_a.id, provider="github"
+        )
+        creds_b_final = await vault.get_decrypted_credentials(
+            db=db_session, user_id=user_b.id, provider="github"
+        )
+        assert (
+            creds_a_new is not None
+            and creds_a_new["access_token"] == "gho_user_a_reconnected_token"
+        )
+        assert (
+            creds_b_final is not None
+            and creds_b_final["access_token"] == "gho_user_b_secret_token"
+        )

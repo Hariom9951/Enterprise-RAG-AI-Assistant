@@ -11,6 +11,13 @@ import {
   type ToolListItem,
   type AgentStatisticsResponse,
 } from "@/lib/agentApi";
+import {
+  buildTraceJsonString,
+  extractAgentEvidenceItems,
+  summarizeAgentRunStatus,
+} from "@/lib/agentUi";
+import { ragApi, type LLMProviderStatusItem } from "@/lib/api";
+import { resolveSelectedProviderAndModel } from "@/lib/llmConfig";
 import AppSidebar from "@/components/layout/AppSidebar";
 import AppTopbar from "@/components/layout/AppTopbar";
 import {
@@ -25,22 +32,13 @@ import {
   Sparkles
 } from "lucide-react";
 
-interface ChunkResult {
-  chunk_id: string;
-  document_id: string;
-  document_name: string;
-  page_number: number | null;
-  section_title: string | null;
-  text: string;
-  score: number;
-  language?: string;
-  chunk_index?: number;
-}
-
 export default function AgentDashboardClient() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [topK, setTopK] = useState(5);
+  const [providers, setProviders] = useState<LLMProviderStatusItem[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState("gemini");
+  const [selectedModel, setSelectedModel] = useState("gemini-3.5-flash");
 
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<AgentChatResponse | null>(null);
@@ -60,6 +58,19 @@ export default function AgentDashboardClient() {
     getAgentStatistics()
       .then((s) => isMounted && setStats(s))
       .catch(() => {});
+    ragApi
+      .getProviders()
+      .then((providerList) => {
+        if (!isMounted) return;
+        setProviders(providerList);
+        const saved =
+          typeof window !== "undefined" ? localStorage.getItem("rag_settings") : null;
+        const parsed = saved ? JSON.parse(saved) : null;
+        const resolved = resolveSelectedProviderAndModel(providerList, parsed);
+        setSelectedProvider(resolved.provider);
+        setSelectedModel(resolved.model);
+      })
+      .catch(() => {});
     return () => {
       isMounted = false;
     };
@@ -74,7 +85,8 @@ export default function AgentDashboardClient() {
     try {
       const resp = await agentChat({
         question: question.trim(),
-        provider: "gemini",
+        provider: selectedProvider,
+        model: selectedModel,
         top_k: topK,
       });
       setResult(resp);
@@ -88,13 +100,14 @@ export default function AgentDashboardClient() {
     }
   };
 
-  const retrievedChunks: ChunkResult[] = [];
+  const retrievedChunks = extractAgentEvidenceItems(result);
+  const statusSummary = result ? summarizeAgentRunStatus(result) : null;
 
   const tabs = [
     { id: "answer" as const, label: "Answer", icon: "💬" },
     {
       id: "timeline" as const,
-      label: `Timeline (${result?.total_tool_calls ?? 0})`,
+      label: `Timeline (${statusSummary?.toolCallCount ?? 0})`,
       icon: "⚡",
     },
     {
@@ -166,7 +179,41 @@ export default function AgentDashboardClient() {
                     <div className="flex items-center gap-2">
                       <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700">
                         <Sparkles size={13} className="text-blue-600" />
-                        <span>Google Gemini</span>
+                        {providers.length > 0 ? (
+                          <select
+                            aria-label="Agent LLM Provider"
+                            value={selectedProvider}
+                            onChange={(e) => {
+                              const nextProv = e.target.value;
+                              const entry = providers.find(
+                                (p) => p.provider.toLowerCase() === nextProv
+                              );
+                              if (entry && !entry.configured) return;
+                              setSelectedProvider(nextProv);
+                              if (entry) {
+                                setSelectedModel(
+                                  entry.default_model ||
+                                    entry.models[0]?.model_name ||
+                                    selectedModel
+                                );
+                              }
+                            }}
+                            className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                          >
+                            {providers.map((p) => (
+                              <option
+                                key={p.provider}
+                                value={p.provider.toLowerCase()}
+                                disabled={!p.configured}
+                              >
+                                {p.display_name}
+                                {!p.configured ? " (Not configured)" : ""}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span>Google Gemini</span>
+                        )}
                       </div>
 
                       <select
@@ -271,11 +318,32 @@ export default function AgentDashboardClient() {
                             </div>
                           </div>
 
-                          {/* Safe Status Timeline Pill */}
-                          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
-                            <CheckCircle size={14} className="text-emerald-600" />
-                            <span>Workflow completed successfully via {result.total_tool_calls} safe tool operations.</span>
-                          </div>
+                          {/* Honest Status Banner */}
+                          {statusSummary && (
+                            <div
+                              className={`flex items-center gap-2 text-xs font-semibold rounded-xl px-3.5 py-2 border ${
+                                statusSummary.statusKind === "failed"
+                                  ? "text-red-800 bg-red-50 border-red-200"
+                                  : statusSummary.statusKind === "partial_failure"
+                                    ? "text-amber-800 bg-amber-50 border-amber-200"
+                                    : "text-emerald-700 bg-emerald-50 border-emerald-200"
+                              }`}
+                            >
+                              {statusSummary.statusKind === "success" ? (
+                                <CheckCircle size={14} className="text-emerald-600 shrink-0" />
+                              ) : (
+                                <AlertCircle
+                                  size={14}
+                                  className={
+                                    statusSummary.statusKind === "failed"
+                                      ? "text-red-600 shrink-0"
+                                      : "text-amber-600 shrink-0"
+                                  }
+                                />
+                              )}
+                              <span>{statusSummary.bannerText}</span>
+                            </div>
+                          )}
 
                           {/* Answer Body */}
                           <div className="text-xs md:text-sm text-slate-800 leading-relaxed font-sans bg-slate-50 border border-slate-100 rounded-xl p-4 whitespace-pre-wrap">
@@ -286,28 +354,69 @@ export default function AgentDashboardClient() {
 
                       {/* Tool Timeline Tab */}
                       {activeTab === "timeline" && (
-                        <div>
-                          <AgentTimeline toolCalls={result.tool_calls} />
+                        <div className="bg-slate-900 rounded-xl p-4">
+                          <AgentTimeline
+                            toolCalls={result.tool_calls}
+                            totalLatencyMs={result.total_latency_ms}
+                          />
                         </div>
                       )}
 
-                      {/* Chunks Tab */}
+                      {/* Chunks / Evidence Tab */}
                       {activeTab === "chunks" && (
                         <div className="space-y-3">
                           {retrievedChunks.length === 0 ? (
-                            <p className="text-center text-xs text-slate-400 py-8">
-                              No vector chunks were retrieved in this run.
+                            <p className="text-center text-xs text-slate-500 py-8">
+                              No retrieved chunks or external evidence items were returned in this run.
                             </p>
                           ) : (
-                            retrievedChunks.map((chunk, idx) => (
-                              <AgentChunkCard
-                                key={chunk.chunk_id || idx}
-                                documentName={chunk.document_name}
-                                text={chunk.text}
-                                score={chunk.score}
-                                pageNumber={chunk.page_number}
-                              />
-                            ))
+                            <div className="bg-slate-900 rounded-xl p-4 space-y-3">
+                              {retrievedChunks.map((chunk, idx) => {
+                                const driveMime =
+                                  typeof chunk.metadata?.mime_type === "string"
+                                    ? chunk.metadata.mime_type
+                                    : null;
+                                const driveModified =
+                                  typeof chunk.metadata?.modified_time === "string"
+                                    ? chunk.metadata.modified_time
+                                    : null;
+                                return (
+                                  <div key={`${chunk.chunk_id}-${idx}`} className="space-y-1.5">
+                                    <AgentChunkCard
+                                      documentName={chunk.document_name}
+                                      sectionTitle={chunk.section_title}
+                                      text={chunk.text}
+                                      score={chunk.score}
+                                      pageNumber={chunk.page_number}
+                                    />
+                                    {(chunk.source_url || driveMime || driveModified) && (
+                                      <div className="px-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+                                        {driveMime && (
+                                          <span className="text-slate-400">Type: {driveMime}</span>
+                                        )}
+                                        {driveModified && (
+                                          <span className="text-slate-400">
+                                            Modified: {driveModified.slice(0, 10)}
+                                          </span>
+                                        )}
+                                        {chunk.source_url && (
+                                          <a
+                                            href={chunk.source_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-sky-400 hover:text-sky-300 underline"
+                                          >
+                                            {chunk.provider === "google_drive"
+                                              ? "Open in Google Drive"
+                                              : chunk.source_url}
+                                          </a>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           )}
                         </div>
                       )}
@@ -315,7 +424,7 @@ export default function AgentDashboardClient() {
                       {/* Raw JSON Trace Tab */}
                       {activeTab === "raw" && (
                         <pre className="bg-slate-900 text-slate-100 p-4 rounded-xl text-[11px] font-mono overflow-x-auto max-h-96">
-                          {JSON.stringify(result, null, 2)}
+                          {buildTraceJsonString(result)}
                         </pre>
                       )}
                     </div>
@@ -384,9 +493,16 @@ export default function AgentDashboardClient() {
                     <div className="grid grid-cols-2 gap-2 text-center text-xs">
                       <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
                         <span className="text-base font-bold text-slate-900 block">
-                          {stats.total_runs}
+                          {stats.successful_runs}
                         </span>
-                        <span className="text-[10px] text-slate-500 block">Total Runs</span>
+                        <span className="text-[10px] text-slate-500 block">
+                          Successful Runs
+                        </span>
+                        {stats.failed_runs > 0 && (
+                          <span className="text-[10px] text-amber-600 block mt-0.5">
+                            {stats.failed_runs} failed attempt{stats.failed_runs === 1 ? "" : "s"}
+                          </span>
+                        )}
                       </div>
                       <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
                         <span className="text-base font-bold text-emerald-600 block">

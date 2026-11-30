@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config.settings import settings
+from app.db.url_utils import prepare_async_engine_url_and_connect_args
 
 # =============================================================================
 # Engine
@@ -43,12 +44,17 @@ def _build_engine() -> AsyncEngine:
         checkout to detect stale / dropped connections.
       - ``echo``: Set to True to log every SQL statement (dev only).
     """
-    is_postgres = "postgresql" in settings.database_url
+    db_url, connect_args = prepare_async_engine_url_and_connect_args(
+        settings.database_url
+    )
+    is_postgres = "postgresql" in db_url
 
     engine_kwargs: dict = {
         "pool_pre_ping": True,
         "echo": settings.debug,
     }
+    if connect_args:
+        engine_kwargs["connect_args"] = connect_args
 
     # Connection pooling only applies to real databases, not SQLite.
     if is_postgres:
@@ -61,7 +67,7 @@ def _build_engine() -> AsyncEngine:
             }
         )
 
-    return create_async_engine(settings.database_url, **engine_kwargs)
+    return create_async_engine(db_url, **engine_kwargs)
 
 
 # Module-level engine singleton — created once at import time.

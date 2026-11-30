@@ -9,13 +9,25 @@ import {
   userApi,
   ChatMessageResponse,
   RAGModelItem,
+  LLMProviderStatusItem,
   CitationItem,
   UserResponse,
   RAGTokenUsageInfo,
   RAGLatencyInfo
 } from "@/lib/api";
 import {
+  formatProviderDisplayName,
+  formatStreamErrorMessage,
+  resolveSelectedProviderAndModel,
+} from "@/lib/llmConfig";
+import {
+  classifyStreamCatchError,
+  extractHttpErrorMessage,
+  parseSseFrames,
+} from "@/lib/chatStream";
+import {
   Send,
+  Square,
   MessageSquare,
   Loader2,
   AlertCircle,
@@ -49,6 +61,8 @@ export default function ChatPage() {
 
   // Quick settings & model state
   const [models, setModels] = useState<RAGModelItem[]>([]);
+  const [providers, setProviders] = useState<LLMProviderStatusItem[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState("gemini");
   const [selectedModel, setSelectedModel] = useState("gemini-3.5-flash");
   const [temperature, setTemperature] = useState(0.2);
   const [topK, setTopK] = useState(5);
@@ -64,6 +78,14 @@ export default function ChatPage() {
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Abort any in-flight stream on unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   // Fetch all chat sessions
   const fetchSessions = useCallback(async () => {
@@ -83,29 +105,39 @@ export default function ChatPage() {
     let isMounted = true;
     const loadInitData = async () => {
       try {
-        const [profile, modelList, dashboardStats] = await Promise.all([
+        const [profile, modelList, providerList, dashboardStats] = await Promise.all([
           userApi.me().catch(() => null),
           ragApi.getModels().catch(() => []),
+          ragApi.getProviders().catch(() => []),
           dashboardApi.getStatistics().catch(() => ({ total_documents: 1 }))
         ]);
 
         if (!isMounted) return;
         if (profile) setUser(profile);
         setModels(modelList);
+        setProviders(providerList);
         setHasDocuments(dashboardStats.total_documents > 0);
 
         // Load saved preferences from localStorage
         const savedSettings = localStorage.getItem("rag_settings");
-        if (savedSettings) {
-          const parsed = JSON.parse(savedSettings);
+        const parsed = savedSettings ? JSON.parse(savedSettings) : null;
+        if (providerList.length > 0) {
+          const resolved = resolveSelectedProviderAndModel(providerList, parsed);
+          setSelectedProvider(resolved.provider);
+          setSelectedModel(resolved.model);
+        } else if (parsed) {
+          setSelectedProvider((parsed.provider || "gemini").toLowerCase());
           setSelectedModel(parsed.model || "gemini-3.5-flash");
+        } else if (modelList.length > 0) {
+          setSelectedModel(modelList[0].model_name);
+        }
+
+        if (parsed) {
           setTemperature(parsed.temperature ?? 0.2);
           setTopK(parsed.topK ?? 5);
           setThreshold(parsed.threshold ?? 0.0);
           setUseReranker(parsed.useReranker ?? true);
           setMaxTokens(parsed.maxTokens ?? 1000);
-        } else if (modelList.length > 0) {
-          setSelectedModel(modelList[0].model_name);
         }
       } catch (err) {
         console.error("Failed to load initial configurations:", err);
@@ -200,6 +232,11 @@ export default function ChatPage() {
     }
   };
 
+  // Stop active generation stream cleanly
+  const handleStopGeneration = () => {
+    abortControllerRef.current?.abort();
+  };
+
   // Send message stream
   const executeSendMessage = async (textToSend: string) => {
     if (!textToSend.trim() || sendingMessage) return;
@@ -225,6 +262,9 @@ export default function ChatPage() {
     setError(null);
     setSendingMessage(true);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const userMsgId = "temp-user-" + Date.now();
     const userMsgPlaceholder: ChatMessageResponse = {
       id: userMsgId,
@@ -245,21 +285,75 @@ export default function ChatPage() {
 
     let assistantText = "";
     let parsedCitations: CitationItem[] = [];
+    let tokenUsage: RAGTokenUsageInfo | undefined = undefined;
+    let latencyLog: RAGLatencyInfo | undefined = undefined;
+    let doneReceived = false;
+    let streamHadError = false;
+
+    const applySseEvents = (events: Array<{ event: string; data: string }>) => {
+      for (const { event, data } of events) {
+        if (!data) continue;
+        try {
+          if (event === "citations") {
+            parsedCitations = JSON.parse(data);
+            setActiveCitations(parsedCitations);
+          } else if (event === "token") {
+            const token = JSON.parse(data);
+            assistantText += token;
+          } else if (event === "done") {
+            const donePayload = JSON.parse(data);
+            tokenUsage = donePayload.tokens;
+            latencyLog = donePayload.latency;
+            doneReceived = true;
+          } else if (event === "error") {
+            streamHadError = true;
+            const formatted = formatStreamErrorMessage(selectedProvider, data);
+            assistantText = assistantText
+              ? `${assistantText}\n\n${formatted.inlineContent}`
+              : formatted.inlineContent;
+            setError(formatted.message);
+          }
+        } catch (err) {
+          console.warn("Failed to parse SSE line data:", err);
+        }
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  content: assistantText,
+                  citations: parsedCitations,
+                  tokens: tokenUsage,
+                  latency: latencyLog
+                }
+              : msg
+          )
+        );
+      }
+    };
 
     try {
-      const response = await chatApi.sendMessageStream(targetSessionId, {
-        question: userQuestion,
-        provider: "gemini",
-        model: selectedModel,
-        temperature,
-        max_tokens: maxTokens,
-        use_reranker: useReranker || deepResearchActive,
-        threshold,
-        top_k: deepResearchActive ? Math.max(topK, 8) : topK
-      });
+      const response = await chatApi.sendMessageStream(
+        targetSessionId,
+        {
+          question: userQuestion,
+          provider: selectedProvider,
+          model: selectedModel,
+          temperature,
+          max_tokens: maxTokens,
+          use_reranker: useReranker || deepResearchActive,
+          threshold,
+          top_k: deepResearchActive ? Math.max(topK, 8) : topK
+        },
+        controller.signal
+      );
 
       if (!response.ok) {
-        throw new Error(`Connection failed: ${response.status} ${response.statusText}`);
+        const rawErrBody = await response.text().catch(() => "");
+        throw new Error(
+          extractHttpErrorMessage(response.status, response.statusText, rawErrBody)
+        );
       }
 
       const reader = response.body?.getReader();
@@ -268,8 +362,6 @@ export default function ChatPage() {
       }
 
       const decoder = new TextDecoder("utf-8");
-      let tokenUsage: RAGTokenUsageInfo | undefined = undefined;
-      let latencyLog: RAGLatencyInfo | undefined = undefined;
       let buffer = "";
 
       while (true) {
@@ -277,106 +369,79 @@ export default function ChatPage() {
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split("\n\n");
-        buffer = parts.pop() || "";
-
-        for (const part of parts) {
-          const lines = part.split("\n");
-          let event = "";
-          let data = "";
-
-          for (const line of lines) {
-            if (line.startsWith("event: ")) {
-              event = line.slice(7).trim();
-            } else if (line.startsWith("data: ")) {
-              data = line.slice(6).trim();
-            }
-          }
-
-          if (!data) continue;
-
-          try {
-            if (event === "citations") {
-              parsedCitations = JSON.parse(data);
-              setActiveCitations(parsedCitations);
-            } else if (event === "token") {
-              const token = JSON.parse(data);
-              assistantText += token;
-            } else if (event === "done") {
-              const donePayload = JSON.parse(data);
-              tokenUsage = donePayload.tokens;
-              latencyLog = donePayload.latency;
-            } else if (event === "error") {
-              const cleanErr = data.replace(/^LLM Streaming generation failed:\s*/i, "").trim();
-              if (
-                cleanErr.includes("Gemini usage limit reached") ||
-                cleanErr.includes("quota") ||
-                cleanErr.includes("RESOURCE_EXHAUSTED") ||
-                cleanErr.includes("429")
-              ) {
-                assistantText =
-                  "Gemini usage limit reached. Your retrieved sources are available, but a new AI response cannot be generated right now. Please try again after the quota resets.";
-                setError(
-                  "Gemini usage limit reached. Your retrieved sources are available, but a new AI response cannot be generated right now. Please try again after the quota resets."
-                );
-              } else {
-                assistantText = `⚠️ **Gemini Generation Error:** ${cleanErr}`;
-                setError(cleanErr);
-              }
-            }
-          } catch (err) {
-            console.warn("Failed to parse SSE line data:", err);
-          }
-
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    content: assistantText,
-                    citations: parsedCitations,
-                    tokens: tokenUsage,
-                    latency: latencyLog
-                  }
-                : msg
-            )
-          );
+        const parsed = parseSseFrames(buffer, false);
+        buffer = parsed.rest;
+        if (parsed.events.length > 0) {
+          applySseEvents(parsed.events);
         }
+      }
+
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const flushed = parseSseFrames(buffer, true);
+        if (flushed.events.length > 0) {
+          applySseEvents(flushed.events);
+        }
+      }
+
+      if (!doneReceived && !streamHadError && !controller.signal.aborted) {
+        throw new Error(
+          `${formatProviderDisplayName(selectedProvider)} response stream ended unexpectedly before completion.`
+        );
       }
 
       // Refresh sessions list in background
       await chatApi.listSessions().catch(() => []);
     } catch (err: unknown) {
-      console.error("Failed to stream answer:", err);
-      const isQuota =
-        assistantText.includes("Gemini usage limit reached") ||
-        (err instanceof Error && err.message.includes("429"));
-      if (isQuota) {
-        setError(
-          "Gemini usage limit reached. Your retrieved sources are available, but a new AI response cannot be generated right now. Please try again after the quota resets."
-        );
-      } else {
-        setError(
-          "Response interrupted. Please check your Gemini API key and backend connectivity."
-        );
-      }
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id === assistantMsgId) {
-            const preservedContent =
-              m.content ||
-              assistantText ||
-              "Gemini usage limit reached. Your retrieved sources are available, but a new AI response cannot be generated right now. Please try again after the quota resets.";
+      const displayName = formatProviderDisplayName(selectedProvider);
+      const classified = classifyStreamCatchError(err, displayName);
+      if (classified.aborted) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== assistantMsgId) return m;
             return {
               ...m,
-              content: preservedContent,
-              citations: m.citations && m.citations.length > 0 ? m.citations : parsedCitations,
+              content: m.content || assistantText || "Generation stopped.",
+              citations:
+                m.citations && m.citations.length > 0 ? m.citations : parsedCitations,
             };
-          }
-          return m;
-        })
-      );
+          })
+        );
+      } else {
+        console.error("Failed to stream answer:", err);
+        const formatted = formatStreamErrorMessage(
+          selectedProvider,
+          classified.rawMessage
+        );
+        if (formatted.isQuota) {
+          setError(formatted.message);
+        } else if (classified.isTransportDrop) {
+          setError(
+            `${displayName} stream interrupted (${formatted.message}). Please verify backend availability or try again.`
+          );
+        } else {
+          setError(formatted.message);
+        }
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id === assistantMsgId) {
+              const preservedContent =
+                m.content || assistantText || formatted.inlineContent;
+              return {
+                ...m,
+                content: preservedContent,
+                citations:
+                  m.citations && m.citations.length > 0 ? m.citations : parsedCitations,
+              };
+            }
+            return m;
+          })
+        );
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setSendingMessage(false);
     }
   };
@@ -590,7 +655,7 @@ export default function ChatPage() {
                         <span className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
                           <span>Aegis Assistant</span>
                           <span className="text-[10px] bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded font-mono font-medium">
-                            Gemini
+                            {formatProviderDisplayName(selectedProvider)}
                           </span>
                         </span>
 
@@ -642,7 +707,8 @@ export default function ChatPage() {
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                             {m.citations.map((c) => {
-                              const isPdf = c.document_title.toLowerCase().endsWith(".pdf");
+                              const docTitle = c.document_title || "Untitled Document";
+                              const isPdf = docTitle.toLowerCase().endsWith(".pdf");
                               return (
                                 <div
                                   key={c.citation_index}
@@ -659,9 +725,9 @@ export default function ChatPage() {
                                     </div>
                                     <span
                                       className="text-xs font-semibold text-slate-800 truncate flex-1"
-                                      title={c.document_title}
+                                      title={docTitle}
                                     >
-                                      {c.document_title}
+                                      {docTitle}
                                     </span>
                                   </div>
                                   <div className="text-[10px] text-slate-500 font-medium">
@@ -788,39 +854,94 @@ export default function ChatPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {/* Gemini Model Selector Pill */}
+                    {/* Provider & Model Selector Pills */}
+                    {providers.length > 0 && (
+                      <div className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs font-medium text-slate-700">
+                        <select
+                          aria-label="LLM Provider"
+                          value={selectedProvider}
+                          onChange={(e) => {
+                            const nextProv = e.target.value;
+                            const entry = providers.find(
+                              (p) => p.provider.toLowerCase() === nextProv
+                            );
+                            if (entry && !entry.configured) return;
+                            setSelectedProvider(nextProv);
+                            if (entry) {
+                              setSelectedModel(
+                                entry.default_model || entry.models[0]?.model_name || selectedModel
+                              );
+                            }
+                          }}
+                          className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer pr-1"
+                        >
+                          {providers.map((p) => (
+                            <option
+                              key={p.provider}
+                              value={p.provider.toLowerCase()}
+                              disabled={!p.configured}
+                            >
+                              {p.display_name}
+                              {!p.configured ? " (Not configured)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
                     <div className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs font-medium text-slate-700">
                       <Sparkles size={13} className="text-blue-600 shrink-0" />
                       <select
+                        aria-label="LLM Model"
                         value={selectedModel}
                         onChange={(e) => setSelectedModel(e.target.value)}
                         className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer pr-1"
                       >
-                        {models.length > 0 ? (
-                          models.map((m) => (
-                            <option key={m.model_name} value={m.model_name}>
-                              {m.model_name}
-                            </option>
-                          ))
-                        ) : (
-                          <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
-                        )}
+                        {(() => {
+                          const activeProvObj = providers.find(
+                            (p) => p.provider.toLowerCase() === selectedProvider
+                          );
+                          const provModels = activeProvObj?.models || [];
+                          if (provModels.length > 0) {
+                            return provModels.map((m) => (
+                              <option key={m.model_name} value={m.model_name}>
+                                {m.model_name}
+                              </option>
+                            ));
+                          }
+                          if (models.length > 0) {
+                            return models.map((m) => (
+                              <option key={m.model_name} value={m.model_name}>
+                                {m.model_name}
+                              </option>
+                            ));
+                          }
+                          return <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>;
+                        })()}
                       </select>
                     </div>
 
-                    {/* Send Button */}
-                    <button
-                      type="submit"
-                      disabled={!inputText.trim() || sendingMessage}
-                      className="w-8 h-8 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white flex items-center justify-center transition-all shadow-xs cursor-pointer shrink-0"
-                      title="Send message"
-                    >
-                      {sendingMessage ? (
-                        <Loader2 size={15} className="animate-spin" />
-                      ) : (
+                    {/* Send / Stop Button */}
+                    {sendingMessage ? (
+                      <button
+                        type="button"
+                        onClick={handleStopGeneration}
+                        className="w-8 h-8 rounded-xl bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-all shadow-xs cursor-pointer shrink-0"
+                        title="Stop generation"
+                        aria-label="Stop generation"
+                      >
+                        <Square size={13} className="fill-current" />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={!inputText.trim()}
+                        className="w-8 h-8 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white flex items-center justify-center transition-all shadow-xs cursor-pointer shrink-0"
+                        title="Send message"
+                      >
                         <Send size={14} />
-                      )}
-                    </button>
+                      </button>
+                    )}
                   </div>
                 </div>
               </form>
@@ -843,6 +964,7 @@ export default function ChatPage() {
               setUseReranker={setUseReranker}
               maxTokens={maxTokens}
               setMaxTokens={setMaxTokens}
+              activeProvider={selectedProvider}
               onScrollToCitation={handleScrollToCitation}
             />
           </div>

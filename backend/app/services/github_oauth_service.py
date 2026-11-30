@@ -161,13 +161,12 @@ class GitHubOAuthService:
         if not redirect_uri or not redirect_uri.strip():
             raise ValueError("OAuth redirect_uri parameter cannot be empty.")
 
-        target_scopes = (
-            scopes if scopes is not None else get_default_github_scopes()
-        )
+        target_scopes = scopes if scopes is not None else get_default_github_scopes()
         scope_str = " ".join(target_scopes)
+        client_id = (settings.github_client_id or "").strip()
 
         params = {
-            "client_id": settings.github_client_id.strip(),
+            "client_id": client_id,
             "redirect_uri": redirect_uri.strip(),
             "scope": scope_str,
             "state": state.strip(),
@@ -208,9 +207,16 @@ class GitHubOAuthService:
             else get_default_github_scopes()
         )
 
+        client_id = (settings.github_client_id or "").strip()
+        client_secret = (
+            settings.github_client_secret.get_secret_value().strip()
+            if settings.github_client_secret is not None
+            else ""
+        )
+
         payload = {
-            "client_id": settings.github_client_id.strip(),
-            "client_secret": settings.github_client_secret.get_secret_value().strip(),
+            "client_id": client_id,
+            "client_secret": client_secret,
             "code": code.strip(),
             "redirect_uri": redirect_uri.strip(),
         }
@@ -308,7 +314,7 @@ class GitHubOAuthService:
         # GitHub Apps with expiring user tokens return expires_in integer seconds)
         expires_in = data.get("expires_in")
         expires_at: datetime | None = None
-        if isinstance(expires_in, (int, float)) and expires_in > 0:
+        if isinstance(expires_in, int | float) and expires_in > 0:
             expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
 
         # Parse refresh token if provided

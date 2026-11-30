@@ -64,6 +64,18 @@ ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
 
+# OAuth Credential Vault Master Encryption Key (REQUIRED in production: 64 hex chars / 32 bytes)
+# Generate with: python -c "import secrets; print(secrets.token_hex(32))"
+ENCRYPTION_MASTER_KEY=replace_with_64_char_hex_master_key_for_oauth_vault
+
+# GitHub OAuth App Credentials (optional — shared app-owner OAuth app for all NexusAI users)
+# Register GitHub Authorization Callback URL as: https://rag.yourcompany.com/api/v1/oauth/github/callback
+OAUTH_REDIRECT_BASE_URL=https://rag.yourcompany.com
+FRONTEND_URL=https://app.yourcompany.com
+GITHUB_CLIENT_ID=replace_with_github_oauth_app_client_id
+GITHUB_CLIENT_SECRET=replace_with_github_oauth_app_client_secret
+GITHUB_OAUTH_SCOPES=repo
+
 # Database Connection (REQUIRED: PostgreSQL + pgvector)
 # Format: postgresql+asyncpg://<user>:<password>@<host>:<port>/<dbname>
 DATABASE_URL=postgresql+asyncpg://raguser:<password>@postgres-host:5432/ragdb?sslmode=require
@@ -79,9 +91,13 @@ GEMINI_API_KEY=AIzaSy...your_google_ai_studio_api_key
 GEMINI_MODEL=gemini-3.5-flash
 LLM_PROVIDER=gemini
 
+# Optional Additional LLM Provider: Groq Cloud
+GROQ_API_KEY=
+GROQ_MODEL=llama-3.3-70b-versatile
+
 # RAG & Embedding Hyperparameters
-EMBEDDING_MODEL_NAME=BAAI/bge-base-en-v1.5
-EMBEDDING_DIMENSION=768
+EMBEDDING_MODEL=BAAI/bge-base-en-v1.5
+VECTOR_DIMENSION=768
 RAG_TOP_K=10
 RAG_SIMILARITY_THRESHOLD=0.0
 RAG_MAX_CONTEXT_TOKENS=3000
