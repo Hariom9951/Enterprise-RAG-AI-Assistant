@@ -11,7 +11,7 @@ import hashlib
 import os
 import uuid
 
-from fastapi import UploadFile
+from fastapi import BackgroundTasks, UploadFile
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ from app.core.exceptions import (
 )
 from app.models.document import Document
 from app.schemas.document import DocumentResponse
+from app.services.storage_service import delete_stored_file, r2_storage_client
 
 # ── Allowed Ingestion Formats ────────────────────────────────────────────────
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
@@ -73,10 +74,70 @@ def _validate_magic_bytes(mime_type: str, first_bytes: bytes) -> None:
         )
 
 
+async def _persist_uploaded_file(
+    temp_storage_path: str, stored_name: str, mime_type: str
+) -> str:
+    """Persist a validated temporary upload to local disk or Cloudflare R2."""
+    if settings.storage_backend == "r2":
+        object_key = f"uploads/{stored_name}"
+        try:
+            return await r2_storage_client.put_file(
+                temp_storage_path, object_key, content_type=mime_type
+            )
+        except Exception as exc:
+            logger.exception("Failed to upload file to Cloudflare R2.")
+            raise BadRequestException(message="File persistence failure.") from exc
+        finally:
+            if os.path.exists(temp_storage_path):
+                os.remove(temp_storage_path)
+
+    final_path = os.path.abspath(
+        os.path.join(settings.storage_dir, "uploads", stored_name)
+    )
+    try:
+        os.rename(temp_storage_path, final_path)
+    except Exception as exc:
+        if os.path.exists(temp_storage_path):
+            os.remove(temp_storage_path)
+        logger.exception("Failed to store file permanently.")
+        raise BadRequestException(message="File persistence failure.") from exc
+    return final_path
+
+
+async def run_inprocess_document_processing(doc_id: uuid.UUID) -> None:
+    """Execute document extraction, chunking, and embedding inside FastAPI BackgroundTasks."""
+    from app.tasks.document_tasks import _async_handle_failure, _async_process_document
+
+    try:
+        await _async_process_document(doc_id)
+    except Exception as exc:
+        logger.error(f"In-process background processing failed for {doc_id}: {exc}")
+        await _async_handle_failure(doc_id)
+
+
+async def run_inprocess_document_embedding(doc_id: uuid.UUID) -> None:
+    """Execute document embedding regeneration inside FastAPI BackgroundTasks."""
+    from app.services.embedding_service import EmbeddingService
+    from app.tasks.document_tasks import get_async_session
+
+    try:
+        async with get_async_session() as db:
+            db = getattr(db, "_session", db)
+            result = await db.execute(select(Document).where(Document.id == doc_id))
+            doc = result.scalar_one_or_none()
+            if not doc:
+                raise ValueError(f"Document {doc_id} not found.")
+            embedder = EmbeddingService()
+            await embedder.embed_document_chunks(db, doc_id)
+    except Exception as exc:
+        logger.error(f"In-process background embedding failed for {doc_id}: {exc}")
+
+
 async def upload_document(
     db: AsyncSession,
     user_id: uuid.UUID,
     file: UploadFile,
+    background_tasks: BackgroundTasks | None = None,
 ) -> DocumentResponse:
     """
     Handle ingestion, checksum computing, validation, and storage of a document.
@@ -172,19 +233,9 @@ async def upload_document(
             message="You have already uploaded this document.",
         )
 
-    # ── 4. Move to permanent storage with secure filename ─────────────────────
+    # ── 4. Persist to permanent storage (local disk or Cloudflare R2) ─────────
     stored_name = f"{uuid.uuid4()}{ext}"
-    final_path = os.path.abspath(
-        os.path.join(settings.storage_dir, "uploads", stored_name)
-    )
-
-    try:
-        os.rename(temp_storage_path, final_path)
-    except Exception as exc:
-        if os.path.exists(temp_storage_path):
-            os.remove(temp_storage_path)
-        logger.exception("Failed to store file permanently.")
-        raise BadRequestException(message="File persistence failure.") from exc
+    final_path = await _persist_uploaded_file(temp_storage_path, stored_name, mime_type)
 
     # ── 5. Save metadata database record ──────────────────────────────────────
     doc = Document(
@@ -201,20 +252,22 @@ async def upload_document(
     await db.commit()
     await db.refresh(doc)
 
-    # ── 6. Trigger Celery Task & Transition to QUEUED ───────────────────────
-    from app.tasks.document_tasks import process_document
-
+    # ── 6. Trigger Background Task (Celery or in-process BackgroundTasks) ──────
     doc.processing_status = "QUEUED"
     await db.commit()
     await db.refresh(doc)
 
-    # Pre-validate/serialize response BEFORE triggering the eager Celery task
+    # Pre-validate/serialize response BEFORE triggering background task
     # to avoid lazy-load attributes expiration during concurrent DB updates.
     response_dto = DocumentResponse.model_validate(doc)
 
-    # Enqueue task payload to Redis and bind job owner for /jobs polling
-    task = process_document.delay(str(doc.id))
-    await _bind_job_owner(task, user_id)
+    if settings.use_celery_worker or background_tasks is None:
+        from app.tasks.document_tasks import process_document
+
+        task = process_document.delay(str(doc.id))
+        await _bind_job_owner(task, user_id)
+    else:
+        background_tasks.add_task(run_inprocess_document_processing, doc.id)
 
     logger.info(
         f"Document uploaded successfully: {doc.id} by user {user_id}",
@@ -268,14 +321,13 @@ async def delete_document(
     """
     doc = await get_document_by_id(db, doc_id, user_id)
 
-    # 1. Unlink disk file
-    if os.path.exists(doc.storage_path):
-        try:
-            os.remove(doc.storage_path)
-            logger.info(f"Deleted physical document file: {doc.storage_path}")
-        except Exception:
-            logger.exception(f"Failed to remove physical file: {doc.storage_path}")
-            # We still proceed to clear db record so client sync completes
+    # 1. Unlink stored file (local disk or Cloudflare R2)
+    try:
+        await delete_stored_file(doc.storage_path)
+        logger.info(f"Deleted stored document file: {doc.storage_path}")
+    except Exception:
+        logger.exception(f"Failed to remove stored file: {doc.storage_path}")
+        # We still proceed to clear db record so client sync completes
 
     # 2. Clear database record
     await db.delete(doc)

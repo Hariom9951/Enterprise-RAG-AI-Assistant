@@ -16,8 +16,8 @@ This service is designed to be called from the Celery worker thread via
 
 from __future__ import annotations
 
+import os
 import uuid
-from pathlib import Path
 
 from loguru import logger
 from sqlalchemy import select
@@ -27,6 +27,7 @@ from app.models.document import Document
 from app.models.processed_document import ProcessedDocument
 from app.processors.processor_factory import ProcessorFactory
 from app.schemas.processed_document import ProcessedDocumentResponse
+from app.services.storage_service import resolve_readable_file
 
 # Module-level factory instance (cached processors)
 _factory = ProcessorFactory()
@@ -59,23 +60,27 @@ async def process_document_file(
     if doc is None:
         raise ValueError(f"Document {document_id} not found.")
 
-    # ── 2. Validate file path ─────────────────────────────────────────────────
-    file_path = Path(doc.storage_path)
-    if not file_path.exists():
-        raise FileNotFoundError(
-            f"Physical file missing for document {document_id}: {file_path}"
+    # ── 2. Resolve file path (local disk or temporary R2 download) ────────────
+    _, ext = os.path.splitext(doc.original_filename or "")
+    file_path, cleanup_temp = await resolve_readable_file(doc.storage_path, suffix=ext)
+
+    try:
+        # ── 3. Resolve processor ──────────────────────────────────────────────
+        processor = _factory.get_processor(doc.mime_type)
+        logger.info(
+            f"Processing document {document_id} "
+            f"({doc.mime_type}, {doc.file_size} bytes) "
+            f"with {type(processor).__name__}."
         )
 
-    # ── 3. Resolve processor ──────────────────────────────────────────────────
-    processor = _factory.get_processor(doc.mime_type)
-    logger.info(
-        f"Processing document {document_id} "
-        f"({doc.mime_type}, {doc.file_size} bytes) "
-        f"with {type(processor).__name__}."
-    )
-
-    # ── 4. Extract ────────────────────────────────────────────────────────────
-    extraction = processor.extract(file_path)
+        # ── 4. Extract ────────────────────────────────────────────────────────
+        extraction = processor.extract(file_path)
+    finally:
+        if cleanup_temp and file_path.exists():
+            try:
+                file_path.unlink()
+            except OSError:
+                pass
     logger.info(
         f"Extracted document {document_id}: "
         f"{extraction.word_count} words, "

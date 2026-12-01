@@ -1,740 +1,598 @@
-# Aegis RAG — Enterprise Knowledge Assistant
+<div align="center">
 
-> **A full-stack RAG system** that ingests enterprise documents, indexes them into a vector-enabled PostgreSQL database, performs hybrid retrieval with Reciprocal Rank Fusion, generates grounded answers via Google Gemini, and streams citations back to the user in real time.
+# NexusAI — Enterprise RAG AI Assistant
 
----
+**An AI-powered knowledge assistant for uploading enterprise documents, running hybrid semantic-keyword retrieval with `pgvector`, and conversing through grounded streaming RAG and tool-calling agents.**
 
-[![CI/CD Pipeline](https://github.com/Hariom9951/Enterprise-RAG-AI-Assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/Hariom9951/Enterprise-RAG-AI-Assistant/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi)
-![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-336791?logo=postgresql)
-![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115.6-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Next.js](https://img.shields.io/badge/Next.js-16.2.10-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
+[![Redis](https://img.shields.io/badge/Redis-5.2-DC382D?logo=redis&logoColor=white)](https://redis.io/)
+[![Celery](https://img.shields.io/badge/Celery-5.4.0-37814A?logo=celery&logoColor=white)](https://docs.celeryq.dev/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
+[Overview](#overview) • [Features](#features) • [Architecture](#system-architecture) • [RAG Pipeline](#rag-pipeline) • [API Docs](#api-documentation) • [Local Setup](#local-installation-and-setup) • [Deployment](#deployment)
+
+</div>
 
 ---
 
 ## Overview
 
-Aegis RAG is an enterprise knowledge assistant designed to eliminate the problem of institutional knowledge locked inside unstructured documents. Users upload PDF, DOCX, or TXT files; the system automatically extracts text, splits it into semantically meaningful chunks, and generates 768-dimensional vector embeddings locally using `BAAI/bge-base-en-v1.5`. Those embeddings are stored in a PostgreSQL database with the `pgvector` extension, indexed with an HNSW cosine-similarity index for sub-millisecond nearest-neighbour search at scale.
+**NexusAI (Enterprise RAG AI Assistant)** is a full-stack Retrieval-Augmented Generation (RAG) and agentic AI workspace built with **FastAPI**, **Next.js**, **PostgreSQL + `pgvector`**, and **Redis**. Users can ingest PDF, DOCX, and TXT files, search across their private knowledge base using dense vector similarity fused with keyword matching, chat with real-time Server-Sent Events (SSE) citations, persist long-term user memories, and connect personal **GitHub** and **Google Drive** accounts via OAuth 2.0.
 
-At query time the system runs two parallel retrieval passes — a dense vector search and a lexical keyword search — then fuses the ranked candidate lists using **Reciprocal Rank Fusion (RRF)** before applying a multi-factor reranker (similarity score, document freshness, metadata priority). The reranked context is assembled into a prompt and sent to **Google Gemini**, which returns a grounded, citation-annotated answer. The full response is delivered to the Next.js frontend via **Server-Sent Events (SSE)** for a progressive streaming experience.
+### Why NexusAI?
 
-Beyond question-answering, the system exposes a bounded **ReAct-style AI agent** that selects from a curated set of registered tools (`semantic_search`, `document_lookup`, `citation`, `conversation_history`) to answer multi-step queries. Every tool call validates user ownership before executing, and the agent enforces a hard cap of five tool calls and a 60-second wall-clock budget per run. Prompt injection patterns are detected and blocked before the agent loop begins.
-
-The project is architected for enterprise operability: JWT authentication with refresh-token rotation, role-based access control (RBAC), per-user data isolation, asynchronous document processing via Celery + Redis, a workspace dashboard with aggregated analytics, and a three-stage GitHub Actions CI pipeline covering lint, type-checking, tests, and Docker security scanning.
-
----
-
-## Table of Contents
-
-1. [Key Features](#1-key-features)
-2. [System Architecture](#2-system-architecture)
-3. [RAG Pipeline](#3-rag-pipeline)
-4. [AI Agent](#4-ai-agent)
-5. [Tech Stack](#5-tech-stack)
-6. [Project Structure](#6-project-structure)
-7. [Local Development Setup](#7-local-development-setup)
-8. [Run Locally](#8-run-locally)
-9. [Document Ingestion](#9-document-ingestion)
-10. [API Capabilities](#10-api-capabilities)
-11. [Testing and Quality](#11-testing-and-quality)
-12. [Security](#12-security)
-13. [Environment Configuration](#13-environment-configuration)
-14. [Deployment Status](#14-deployment-status)
-15. [Cost-Conscious Deployment Plan](#15-cost-conscious-deployment-plan)
-16. [Known Limitations](#16-known-limitations)
-17. [Future Roadmap](#17-future-roadmap)
-18. [Why This Project Is Technically Interesting](#18-why-this-project-is-technically-interesting)
-19. [Author](#19-author)
+- **Problem:** Enterprise knowledge is scattered across uploaded documents, repositories, and cloud drives, while raw LLM prompts lack private context, traceability, and tenant isolation.
+- **How it works:** Uploaded files are validated, extracted, semantically chunked, and embedded into 768-dimensional vectors stored in `pgvector` with an HNSW cosine index. At query time, dense vector search and keyword search are merged using **Reciprocal Rank Fusion (RRF)** and optional multi-factor reranking before grounded generation via **Google Gemini** or **Groq**.
+- **Target use cases:** Internal engineering documentation Q&A, policy/compliance lookup with inline citations, personal knowledge workspaces, and multi-source agentic research across uploaded files plus GitHub/Google Drive.
 
 ---
 
-## 1. Key Features
+## Features
 
-### Document Management
-- **Multi-format ingestion** — PDF (via PyMuPDF), DOCX (python-docx), and TXT (with charset auto-detection)
-- **SHA-256 deduplication** — duplicate documents and duplicate chunks detected at hash level before storage
-- **Language detection** — ISO 639-1 language tagging per chunk via `langdetect`
-- **Asynchronous processing** — uploads return immediately; Celery workers handle extraction, chunking, and embedding in the background
-- **Per-user data isolation** — every document and chunk is scoped to the uploading user; no cross-user data leakage
+All features listed below are implemented in the repository and verified against backend/frontend source modules:
 
-### Retrieval and RAG
-- **Dense vector retrieval** — cosine distance search via pgvector HNSW index on 768-dim embeddings
-- **Lexical keyword retrieval** — SQL ILIKE token overlap scoring
-- **Reciprocal Rank Fusion (RRF)** — `k=60` constant; merges ranked candidates from both retrieval passes
-- **Multi-factor reranking** — similarity score (70%), document freshness via exponential decay with 30-day half-life (20%), metadata priority flags (10%)
-- **Grounded generation** — Google Gemini generates answers using only retrieved context, with inline citation markers (`[1]`, `[2]`, ...)
-- **SSE streaming** — answers stream token-by-token to the Next.js client via Server-Sent Events
-- **Result caching** — Redis caches semantic search results keyed by query hash and user
-
-### Chunking
-- **Recursive text splitting** — hierarchy: headings → paragraphs → lines → sentences → words
-- **Heading-aware splitting** — Markdown headings (`#`, `##`, ...) preserve section context in chunk metadata
-- **Page-aware splitting** — form-feed characters update the active page number per chunk
-- **tiktoken token counting** — `cl100k_base` encoding, 500-token target size, 50-token overlap
-- **Rich metadata enrichment** — token count, word count, character count, reading time, page number, section title, heading level, language, SHA-256 hash
-
-### AI Agent
-- **Bounded ReAct-style orchestration** — intent classification → tool selection → execution → context assembly → generation
-- **Registered tools**: `semantic_search`, `document_lookup`, `citation`, `conversation_history`
-- **Safety constraints** — regex-based prompt injection detection blocks known jailbreak patterns before the loop starts
-- **Execution limits** — max 5 tool calls per run, 60-second wall-clock budget
-- **Ownership enforcement** — every tool validates `user_id` before returning data
-- **Audit persistence** — every `AgentRun` and `AgentToolCall` is written to the database
-
-### Auth and Security
-- **JWT access tokens** (HS256, configurable to RS256) with 30-minute TTL
-- **Refresh-token rotation** — 7-day TTL, single-use enforcement
-- **bcrypt password hashing** via passlib
-- **RBAC** — `user` and `admin` roles enforced at tool-registry and API level
-- **Input validation** — MIME type and file size validated at upload; password strength policy at registration
-
-### Observability
-- **Health endpoints** — `/health`, `/ready`, `/live`, `/metrics` (psutil system metrics)
-- **Dashboard analytics** — document count, storage usage, chunk count, query counts, agent run statistics
-- **Search query logging** — every search and RAG query is persisted for analytics
-- **Structured logging** — Loguru with configurable text or JSON output
-
-### Frontend
-- **Next.js 16 + React 19** with TypeScript and App Router
-- **Tailwind CSS v4** with shadcn/ui component library
-- **Multi-turn chat** with session management (create, rename, delete sessions)
-- **Document upload** with real-time processing status polling
-- **Agent interface** with tool execution trace display
-- **Workspace dashboard** with live statistics
+- **Authentication & Session Security:** Email/password registration and login (`bcrypt`), HS256 JWT access tokens, single-use SHA-256 refresh token rotation with family theft revocation backed by Redis + PostgreSQL fallback.
+- **Document Management & Deduplication:** Streaming upload of `.pdf`, `.docx`, and `.txt` files (up to `50 MB`), MIME + magic-byte validation, per-user SHA-256 duplicate detection, rename, delete, chunk inspection, and status tracking.
+- **Automated Ingestion & Embeddings:** Text extraction (`PyMuPDF`, `python-docx`, `charset-normalizer`), semantic token-aware chunking (`tiktoken`), and 768-dimensional embeddings supporting either local `SentenceTransformer` (`BAAI/bge-base-en-v1.5`) or Gemini REST embeddings (`gemini-embedding-001`) via Celery or FastAPI `BackgroundTasks`.
+- **Hybrid Search & Reranking:** Dense `pgvector` cosine distance (`<=>`) combined with SQL keyword filtering via Reciprocal Rank Fusion (`RRF_K = 60.0`) and an optional freshness/metadata reranker.
+- **Grounded RAG & Streaming Chat:** Context-budgeted answer generation with inline `[1]`, `[2]` citations, abstention handling when no relevant context is found, persistent conversation threads, bounded turn history, and real-time SSE streaming (`/chat`).
+- **Multi-Provider LLM Switching:** Switchable runtime support for **Google Gemini** and **Groq Cloud** across RAG, streaming chat, and the Agent Workspace.
+- **Agent Workspace:** Bounded ReAct-style tool orchestration (up to `5` tool calls and `60s` wall-clock budget) with prompt-injection checks, execution timelines, evidence inspection, and tenant-isolated tools (`semantic_search`, `document_lookup`, `citation`, `conversation_history`, `github_search`, `google_drive_search`).
+- **Connected Personal Apps (OAuth 2.0):** Per-user **GitHub** and **Google Drive** OAuth flows with CSRF state, PKCE (`S256`), AES-256-GCM encrypted token vault storage, and connect/disconnect lifecycle management. *(Note: Gmail and LinkedIn endpoints/tools remain unactivated scaffolding returning HTTP `501`.)*
+- **User Memory CRUD & Grounding:** Persistent structured user memories (`/memories`) with semantic/keyword lookup, duplicate protection, and contextual injection.
+- **Workspace Analytics Dashboard:** Per-user document, chunk, search latency, RAG, and agent usage statistics (`/dashboard/statistics`).
+- **Dual Binary Storage:** Supports local filesystem storage (`storage/`) for development and SigV4-signed **Cloudflare R2** object storage (`r2://`) for stateless cloud deployments.
 
 ---
 
-## 2. System Architecture
+## Screenshots / Demo
+
+> **Note:** Visual UI screenshots and screen recordings are not yet committed to the repository (`frontend/public/` currently contains only default SVG icons).  
+> When adding screenshots later, place them under `docs/assets/` and reference them with relative paths such as `![NexusAI Chat Workspace](./docs/assets/chat-workspace.png)`.
+
+Planned showcase captures:
+- Login & Workspace Dashboard (`/dashboard`)
+- Document Upload & Processing Status (`/upload`, `/documents`)
+- Streaming RAG Chat with Citations (`/chat`)
+- Agent Workspace Execution Timeline (`/agent`)
+- Settings & OAuth App Connections (`/settings`, `/settings/memory`)
+
+---
+
+## System Architecture
 
 ```mermaid
-flowchart TD
-    User["User"]
+flowchart LR
+    User["User Browser"] --> FE["Next.js 16 Frontend<br/>App Router / Tailwind CSS"]
+    FE -->|"HTTPS + JWT + CORS + SSE"| API["FastAPI Backend<br/>Uvicorn ASGI"]
 
-    subgraph FE["Next.js Frontend (port 3000)"]
-        Chat["/chat"]
-        Docs["/documents"]
-        Agent["/agent"]
-        Dashboard["/dashboard"]
-        Search["/search"]
-        Playground["/playground"]
+    subgraph AuthSecurity["Middleware & Security"]
+        API --> Sec["Rate Limit / Security Headers /<br/>Body Limit / Auth Dependencies"]
     end
 
-    subgraph BE["FastAPI Backend (port 8000)"]
-        Auth["Auth / RBAC"]
-        DocAPI["Document API"]
-        ChatAPI["Chat API SSE"]
-        RAGAPI["RAG API"]
-        SearchAPI["Search API"]
-        AgentAPI["Agent API"]
-        DashAPI["Dashboard API"]
-    end
+    API -->|"Upload & Extract"| Storage["Storage Service<br/>Local Disk or Cloudflare R2"]
+    API -->|"Async Dispatch"| Tasks["Celery Worker or<br/>FastAPI BackgroundTasks"]
+    Tasks -->|"Extract + Chunk"| Proc["PyMuPDF / python-docx /<br/>tiktoken"]
+    Proc -->|"768-dim Vectors"| Emb["Embedding Service<br/>Local BGE or Gemini API"]
 
-    subgraph Async["Async Ingestion via Celery + Redis"]
-        Redis[(Redis Broker)]
-        Worker["Celery Worker"]
-        Extract["Text Extraction PDF DOCX TXT"]
-        Chunk["Chunking tiktoken cl100k_base 500t/50t overlap"]
-        Embed["BAAI/bge-base-en-v1.5 768-dim Embeddings"]
-    end
+    Tasks -->|"Read / Write"| PG[("PostgreSQL + pgvector<br/>HNSW Cosine Index")]
+    API -->|"Hybrid Search / CRUD / Auth"| PG
 
-    subgraph DB["Neon PostgreSQL + pgvector"]
-        PG[(PostgreSQL)]
-        HNSW["HNSW cosine index vector_cosine_ops"]
-    end
+    API -->|"OAuth State / Rate Limit /<br/>Revocation / Cache / Broker"| Redis[("Redis<br/>Local TCP or Upstash rediss://")]
 
-    subgraph Ret["Retrieval Pipeline"]
-        Dense["Dense Vector Search cosine distance"]
-        Lexical["Lexical Keyword Search ILIKE token overlap"]
-        RRF["Reciprocal Rank Fusion k=60"]
-        Rerank["Multi-factor Reranker similarity freshness metadata"]
-    end
-
-    Gemini["Google Gemini grounded generation"]
-    SSE["Server-Sent Events streaming response"]
-
-    User --> FE
-    FE --> BE
-    DocAPI --> Redis
-    Redis --> Worker
-    Worker --> Extract --> Chunk --> Embed --> PG
-    PG --- HNSW
-    RAGAPI --> Dense
-    RAGAPI --> Lexical
-    Dense --> RRF
-    Lexical --> RRF
-    RRF --> Rerank
-    Rerank --> Gemini
-    Gemini --> SSE
-    SSE --> ChatAPI
-    ChatAPI --> FE
+    API -->|"Chat / RAG / Agent"| LLM["Gemini API & Groq API"]
+    API -->|"OAuth & Tool Search"| Apps["GitHub & Google Drive APIs"]
 ```
 
----
+### Primary Data Flow
 
-## 3. RAG Pipeline
-
-### Stage 1 — Upload and Validation
-A user POSTs a file to `/api/v1/documents/upload`. The backend validates MIME type (`application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`) and computes a SHA-256 checksum for deduplication. A document record is created with status `pending` and a Celery task is dispatched asynchronously.
-
-### Stage 2 — Text Extraction
-The Celery worker selects a processor based on MIME type: `PDFProcessor` (PyMuPDF), `DOCXProcessor` (python-docx), or `TXTProcessor` (charset-normalizer). Raw text and page metadata are extracted from the source binary.
-
-### Stage 3 — Chunking
-`ChunkingService` recursively splits extracted text using a hierarchy of separators (headings → paragraphs → lines → sentences → words). tiktoken (`cl100k_base`) counts tokens precisely. Chunks target 500 tokens with 50-token overlap to preserve semantic continuity at boundaries. Each chunk is enriched with token count, word count, character count, estimated reading time, page number, section title, heading level, language code, and a SHA-256 hash for duplicate detection.
-
-### Stage 4 — Embedding Generation
-`EmbeddingService` lazily loads `BAAI/bge-base-en-v1.5` via `sentence-transformers` on the first call, deferred to avoid cold-start memory exhaustion on constrained infrastructure. Each chunk text is encoded into a 768-dimensional float32 vector. The embedding model name, pipeline version, and generation latency are stored alongside the vector.
-
-### Stage 5 — Vector Storage
-Embeddings and chunk metadata are written to the `chunks` table in PostgreSQL. The `embedding` column is typed `Vector(768)` (pgvector). An HNSW index (`postgresql_using="hnsw"`, `vector_cosine_ops`) enables approximate nearest-neighbour search with logarithmic query time.
-
-### Stage 6 — Dense Retrieval
-At query time, `RetrievalService.search_semantic()` encodes the user question into a 768-dim vector and issues a pgvector cosine-distance query against the HNSW index. Results are filtered by `user_id` (ownership enforcement) and optional metadata filters (document IDs, language, date range). Query results are cached in Redis keyed by a SHA-256 hash of the query parameters.
-
-### Stage 7 — Lexical Retrieval
-`RetrievalService.search_keyword()` tokenises the query by whitespace and issues SQL `ILIKE` pattern matching across chunk text. Chunks are scored by the fraction of query tokens present, enabling recall for exact terminology not well captured by dense vectors alone.
-
-### Stage 8 — Reciprocal Rank Fusion
-`RetrievalService.search_hybrid()` merges the two ranked lists using RRF with `k=60`. Each candidate's fused score is `sum(1 / (k + rank))` summed across both lists. Candidates appearing in both lists receive a natural score boost. The merged list is re-sorted by RRF score.
-
-### Stage 9 — Reranking
-`Reranker` in `rag_service.py` applies a three-factor composite score: raw similarity score (70%), document freshness via exponential decay with a 30-day half-life (20%), and chunk metadata priority flags (10%). Top-k candidates after reranking form the generation context.
-
-### Stage 10 — Context Assembly
-Retrieved chunks are formatted with source indices. A token budget tracked with tiktoken ensures the context fits within the model's context window. Source document metadata (filename, page number, section) is captured for citation generation.
-
-### Stage 11 — Gemini Generation
-The assembled context and user question are sent to Google Gemini. The system prompt instructs the model to answer only from the provided context, embed citation markers (`[1]`, `[2]`...) inline, and place step-by-step reasoning inside a `<reasoning>...</reasoning>` block. The reasoning block is stripped from the final answer before delivery to the client.
-
-### Stage 12 — Citation Generation
-The `CitationTool` (also exposed as an agent tool) maps citation indices back to source chunks and formats a structured citation list with document name, page number, section title, and chunk text excerpt.
-
-### Stage 13 — SSE Streaming
-`ChatService` wraps the Gemini response in an async generator that yields `data:` events. FastAPI returns a `StreamingResponse` with `Content-Type: text/event-stream`. The Next.js frontend consumes the SSE stream and renders tokens progressively.
-
-### Stage 14 — Persistence
-The complete exchange — question, answer, citations, retrieved chunks, token counts, provider, model name, and latency — is persisted to the `rag_queries` table and linked to the active `ChatSession`.
+1. **Client Interaction:** Users authenticate and interact with the Next.js frontend, which calls FastAPI endpoints directly via `NEXT_PUBLIC_API_URL`.
+2. **Document Upload:** `POST /api/v1/documents/upload` streams the file in `1 MB` chunks (`<= 50 MB`), verifies MIME type + magic bytes, checks per-user SHA-256 uniqueness, and stores the binary on local disk (`storage/uploads/`) or Cloudflare R2 (`r2://uploads/`).
+3. **Background Processing:** When `USE_CELERY_WORKER=true`, Celery picks up the job via Redis; when `false`, FastAPI `BackgroundTasks` runs ingestion in-process.
+4. **Extraction & Chunking:** `PyMuPDF`, `python-docx`, or `charset-normalizer` extracts and normalizes text into `processed_documents`, then `ChunkingService` splits content (`500` tokens target, `50` overlap).
+5. **Embedding & Vector Storage:** `EmbeddingService` computes 768-dimensional vectors using either local `BAAI/bge-base-en-v1.5` or Gemini `gemini-embedding-001` and persists them into `chunks.embedding` (`pgvector`).
+6. **Hybrid Retrieval:** Search/RAG queries compute a query embedding and run `pgvector` cosine distance + SQL keyword matching fused via RRF (`RRF_K = 60.0`), with optional freshness/metadata reranking.
+7. **Grounded Generation & Streaming:** `RAGService` / `ChatService` / `AgentService` builds a token-budgeted context prompt (`4000` tokens max) and streams responses from Gemini or Groq back to the browser over SSE.
 
 ---
 
-## 4. AI Agent
+## Tech Stack
 
-The Aegis RAG agent is a bounded, tool-using orchestrator that answers multi-step or compound questions by selecting and executing from a fixed set of registered tools.
+| Layer | Technologies & Libraries |
+|---|---|
+| **Frontend** | Next.js `16.2.10` (App Router), React `19.2.4`, TypeScript `5`, Tailwind CSS `4`, `lucide-react`, `@base-ui/react`, `shadcn` |
+| **Backend** | Python `3.12`, FastAPI `0.115.6`, Uvicorn `0.32.1`, Pydantic Settings `2.7.0`, Loguru `0.7.3`, HTTPX `0.28.1` |
+| **Database & Vector Store** | PostgreSQL + `pgvector` `0.3.2` (HNSW cosine index), SQLAlchemy `2.0.36` (async), `asyncpg` `0.30.0`, Alembic `1.14.0` |
+| **Embeddings** | Local `sentence-transformers` `3.0.1` (`BAAI/bge-base-en-v1.5`) or Gemini REST (`gemini-embedding-001`, 768 dims MRL) |
+| **AI / LLM & Agent** | Google Gemini API, Groq Cloud API (`llama-3.3-70b-versatile` et al.), LangGraph `1.2.15`, `langchain-core` `1.6.10` |
+| **Document Parsing** | `PyMuPDF` `1.25.5`, `python-docx` `1.1.2`, `charset-normalizer` `3.4.1`, `langdetect` `1.0.9`, `tiktoken` `0.8.0` |
+| **Caching & Queues** | Redis `5.2.1`, Celery `5.4.0` (optional in single-service mode via FastAPI `BackgroundTasks`) |
+| **Security & Auth** | `python-jose[cryptography]` `3.3.0`, `passlib[bcrypt]` `1.7.4`, `bcrypt` `4.2.1`, AES-256-GCM vault |
+| **Storage & DevOps** | Local filesystem or Cloudflare R2 (SigV4 over `httpx`), Docker & Docker Compose, Supervisord, GitHub Actions CI |
 
-### Registered Tools
+---
 
-| Tool ID | Class | Purpose |
+## RAG Pipeline
+
+### 1. Document Ingestion
+- **Supported formats:** `.pdf` (`application/pdf`), `.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`), `.txt` (`text/plain`).
+- **Validation:** Extension allowlist, strict extension-to-MIME matching, magic-byte inspection (`%PDF`, `PK\x03\x04`), streaming `1 MB` chunked read capped at `MAX_UPLOAD_SIZE_MB=50`, and per-user SHA-256 duplicate rejection (`409 Conflict`).
+
+### 2. Processing & Chunking
+- **Extraction:** `ProcessorFactory` dispatches PDF/DOCX/TXT extraction (`PyMuPDF`, `python-docx`, `charset-normalizer`) and detects ISO 639-1 language (`langdetect`), persisting results in `processed_documents`.
+- **Chunking:** Semantic token-bounded splitting using `tiktoken` (`TOKENIZER_NAME=cl100k_base`) with `DEFAULT_CHUNK_SIZE=500`, `DEFAULT_CHUNK_OVERLAP=50`, and `MAX_CHUNK_SIZE=1000`.
+
+### 3. Embeddings & Storage
+- **Dual-mode providers (`EMBEDDING_PROVIDER`):**
+  - `local` *(default)*: Lazy-loads `BAAI/bge-base-en-v1.5` (`SentenceTransformer`, `EMBEDDING_BATCH_SIZE=32`).
+  - `gemini`: Calls `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents` with `outputDimensionality=768` and L2-normalization (no PyTorch dependency).
+- **Persistence:** 768-dimensional vectors (`VECTOR_DIMENSION=768`) are written to `chunks.embedding` (`pgvector.sqlalchemy.Vector(768)`) indexed with HNSW cosine similarity (`ix_chunks_embedding`). *(Note: SQLite tests fall back to in-Python cosine similarity.)*
+
+### 4. Retrieval & Reranking
+- **Semantic search:** PostgreSQL `Chunk.embedding.cosine_distance(v_query)` mapped to `[0.0, 1.0]` when `normalize_scores=True`.
+- **Keyword search:** SQL case-insensitive matching scoped to `Document.user_id`.
+- **Hybrid search:** Merges dense semantic and keyword candidate lists using **Reciprocal Rank Fusion** with `RRF_K = 60.0`.
+- **Optional Reranker (`Reranker`):** Combines `0.70 * similarity_score + 0.20 * freshness_decay + 0.10 * metadata_weight` (exponential time decay with a 720-hour / 30-day half-life, plus `verified` / `high` / `critical` chunk metadata boost).
+- **Filters & Limits:** Supports filtering by `document_ids`, `languages`, `start_date`, `end_date`, and JSON `metadata`; `RAG_TOP_K=5` default in RAG (`top_k=10` in search).
+
+### 5. Generation & Streaming
+- **Context assembly:** Allocates chunks up to `RAG_MAX_CONTEXT_TOKENS=4000` (`RAG_TEMPERATURE=0.2`, `RAG_MAX_OUTPUT_TOKENS=1000`).
+- **Grounded prompting:** Instructs the LLM to reason strictly from retrieved passages, cite chunk indices (`[1]`, `[2]`), and return an explicit abstention message (`NO_CONTEXT_ABSTENTION_MESSAGE`) if no context qualifies.
+- **Streaming:** Chat endpoints stream incremental tokens and metadata over SSE (`Content-Type: text/event-stream`, `X-Accel-Buffering: no`).
+
+---
+
+## AI Models and Providers
+
+| Purpose | Provider | Verified Models / Configuration |
 |---|---|---|
-| `semantic_search` | `SemanticSearchTool` | Run hybrid semantic retrieval across the user's document corpus |
-| `document_lookup` | `DocumentLookupTool` | Retrieve document metadata and chunk content by document ID |
-| `citation` | `CitationTool` | Format structured citations from retrieved chunk references |
-| `conversation_history` | `ConversationHistoryTool` | Retrieve previous messages from the active chat session |
+| **Primary / Default LLM** | Google Gemini | `LLM_PROVIDER=gemini`, `GEMINI_MODEL` (`gemini-3.5-flash` default in `settings.py`; `gemini-2.0-flash` example in `.env.example`) |
+| **Secondary LLM** | Groq Cloud | `LLM_PROVIDER=groq`, `GROQ_MODEL=llama-3.3-70b-versatile` (also supports `llama-3.1-8b-instant`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`) |
+| **Local Embeddings** | Hugging Face / PyTorch | `EMBEDDING_PROVIDER=local`, `EMBEDDING_MODEL=BAAI/bge-base-en-v1.5` (`768` dims) |
+| **Cloud Embeddings** | Google Gemini REST API | `EMBEDDING_PROVIDER=gemini`, `gemini-embedding-001` with `outputDimensionality=768` |
 
-### Execution Flow
-
-```
-User Question
-    |
-    +-- 1. Prompt injection scan (regex, pre-loop)
-    |       Blocked patterns: [SYSTEM], "ignore previous instructions",
-    |       <|im_start|>, "you are now", "disregard your", etc.
-    |
-    +-- 2. LLM intent classification
-    |       Gemini returns a JSON array of tool call specifications
-    |
-    +-- 3. Sequential tool execution (max 5 calls, 60-second budget)
-    |       ToolRegistry validates permissions and user_id before each call
-    |
-    +-- 4. Context assembly from all successful tool results
-    |
-    +-- 5. Gemini final-answer generation
-            Grounded and citation-annotated
-            AgentRun + AgentToolCall records persisted to DB
-```
-
-### Safety Design
-
-- **No raw database access from the LLM** — the LLM can only call tool IDs registered in `ToolRegistry`; it cannot issue arbitrary SQL or access other users' data.
-- **Ownership enforcement** — each tool receives `user_id` and validates it before querying the database.
-- **Loop guard** — maximum 5 tool calls and a 60-second wall-clock budget prevent runaway loops.
-- **Injection detection** — a regex scan blocks known prompt injection patterns before any tool is invoked.
-- **RBAC at tool level** — `ToolRegistry.execute()` enforces permission levels; admin-tier tools are inaccessible to regular users.
+- Provider selection and fallback validation are handled cleanly in `resolve_provider_and_model()` and `get_llm_provider()` without silently mixing incompatible provider keys. Configure keys solely via environment variables (`GEMINI_API_KEY`, `GROQ_API_KEY`).
 
 ---
 
-## 5. Tech Stack
+## Integrations
 
-| Category | Technology | Purpose |
-|---|---|---|
-| **Frontend** | Next.js 16, React 19, TypeScript | SPA with App Router and SSE consumption |
-| **UI Components** | Tailwind CSS v4, shadcn/ui, Lucide React | Design system and icon library |
-| **Backend** | Python 3.12, FastAPI 0.115, Uvicorn | Async REST API and SSE server |
-| **ORM** | SQLAlchemy 2.0 async | Typed async database access |
-| **Database** | PostgreSQL (Neon) + pgvector 0.3 | Relational storage with vector index |
-| **Vector Index** | pgvector HNSW vector_cosine_ops | Approximate nearest-neighbour search |
-| **Embeddings** | BAAI/bge-base-en-v1.5, sentence-transformers 3.0 | Local 768-dim text embeddings |
-| **LLM** | Google Gemini gemini-2.0-flash | Grounded answer generation and agent reasoning |
-| **Background Jobs** | Celery 5.4, Redis 5 | Async document processing pipeline |
-| **Caching** | Redis | Search result cache and latency metrics |
-| **Authentication** | python-jose JWT HS256, passlib + bcrypt | Token issuance and password hashing |
-| **PDF Extraction** | PyMuPDF 1.25 | Text and page metadata extraction from PDF |
-| **DOCX Extraction** | python-docx 1.1 | Paragraph and table extraction from DOCX |
-| **Tokenisation** | tiktoken 0.8, cl100k_base | Precise token counting for chunking |
-| **Language Detection** | langdetect 1.0 | ISO 639-1 chunk language tagging |
-| **Migrations** | Alembic 1.14 | Database schema versioning |
-| **Containerisation** | Docker, Docker Compose | Service orchestration |
-| **CI/CD** | GitHub Actions | Lint, type-check, test, Docker scan |
-| **Linting** | Ruff 0.8, Black 24.10 | Code style and formatting |
-| **Type Checking** | MyPy 1.13 | Static type safety Python 3.12 |
-| **Security Scan** | Bandit | Python security static analysis |
-| **Testing** | pytest 8.3, pytest-asyncio 0.24 | Backend unit and integration tests |
-| **Metrics** | psutil 6.0, Loguru 0.7 | System metrics and structured logging |
+### Implemented & Active
+
+1. **GitHub OAuth & Tool Search (`github`)**
+   - Initiates OAuth via `GET /api/v1/oauth/github/authorize` (`GITHUB_OAUTH_SCOPES=repo` by default).
+   - Stores encrypted user tokens in PostgreSQL (`user_connected_apps`) via AES-256-GCM (`ENCRYPTION_MASTER_KEY`).
+   - Powers `github_search` in the Agent Workspace so authenticated users can search their connected repositories and issues.
+2. **Google Drive OAuth & Tool Search (`google_drive`)**
+   - Uses OAuth 2.0 + PKCE (`S256`) with read-only scope (`https://www.googleapis.com/auth/drive.readonly`) and supports token refresh.
+   - Powers `google_drive_search` in the Agent Workspace for searching connected Drive files and retrieving file content.
+
+### Scaffolding Only (Not Active)
+
+- `gmail` and `linkedin` OAuth routes return HTTP `501 Not Implemented`; `jira_tool.py` and `notion_tool.py` exist in source but are deactivated from the default `ToolRegistry`.
 
 ---
 
-## 6. Project Structure
+## Database Design
 
+NexusAI uses PostgreSQL with the `pgvector` extension, managed via 13 Alembic migrations (current head: `e7f8a9b0c1d2`).
+
+```mermaid
+erDiagram
+    users ||--o{ refresh_tokens : owns
+    users ||--o{ user_connected_apps : links
+    users ||--o{ user_memories : stores
+    users ||--o{ documents : uploads
+    users ||--o{ search_queries : logs
+    users ||--o{ rag_queries : logs
+    users ||--o{ chat_sessions : opens
+    users ||--o{ agent_runs : executes
+
+    documents ||--o| processed_documents : extracts
+    documents ||--o{ chunks : splits
+    chat_sessions ||--o{ chat_messages : contains
+    agent_runs ||--o{ agent_tool_calls : records
 ```
+
+- **Vector Indexing:** `chunks.embedding` stores `Vector(768)` embeddings with an HNSW cosine operator index (`ix_chunks_embedding`) created in migration `51f133e6de2a`.
+- **Tenant Isolation:** Every user-owned table (`documents`, `chat_sessions`, `user_memories`, `user_connected_apps`, `agent_runs`, `refresh_tokens`, `search_queries`, `rag_queries`) is scoped by `user_id`.
+
+---
+
+## API Documentation
+
+All API v1 routes are mounted under `API_V1_PREFIX=/api/v1`. When running locally, interactive OpenAPI documentation is available at `http://localhost:8000/docs`, `http://localhost:8000/redoc`, and `http://localhost:8000/openapi.json` (see also [API_DOCUMENTATION.md](./API_DOCUMENTATION.md)).
+
+<details>
+<summary><strong>Verified API v1 Endpoint Reference</strong></summary>
+
+| Category | Method | Endpoint | Purpose | Auth Required |
+|---|---|---|---|---|
+| **Root & Health** | `GET` | `/api/v1/` | API root metadata | No |
+| **Root & Health** | `GET` | `/api/v1/health` | Component health check (DB & Redis) | No |
+| **Root & Health** | `GET` | `/api/v1/ready` | Readiness probe (HTTP `503` if unready) | No |
+| **Root & Health** | `GET` | `/api/v1/live` | Liveness probe | No |
+| **Root & Health** | `GET` | `/api/v1/metrics` | System/latency metrics | No |
+| **Authentication** | `POST` | `/api/v1/auth/register` | Create user account | No |
+| **Authentication** | `POST` | `/api/v1/auth/login` | Issue JWT access & refresh tokens | No |
+| **Authentication** | `POST` | `/api/v1/auth/refresh` | Rotate refresh token pair | Refresh token |
+| **Authentication** | `POST` | `/api/v1/auth/logout` | Revoke active refresh family | Bearer JWT |
+| **Users** | `GET` | `/api/v1/users/me` | Get authenticated user profile | Bearer JWT |
+| **Documents** | `POST` | `/api/v1/documents/upload` | Upload PDF/DOCX/TXT document | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents` | List current user's documents | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}` | Get document metadata | Bearer JWT |
+| **Documents** | `PATCH` | `/api/v1/documents/{document_id}` | Rename document (keeps extension) | Bearer JWT |
+| **Documents** | `DELETE` | `/api/v1/documents/{document_id}` | Delete document metadata & stored binary | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}/status` | Poll document processing state | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}/text` | Retrieve extracted text | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}/chunks` | List document semantic chunks | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}/chunk-summary` | Get chunk token statistics | Bearer JWT |
+| **Documents** | `POST` | `/api/v1/documents/{document_id}/embed` | Trigger/rerun embedding generation | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}/embedding-status` | Poll embedding progress & counts | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/{document_id}/embedding-summary` | Get embedding model & timing summary | Bearer JWT |
+| **Documents** | `POST` | `/api/v1/documents/{document_id}/search` | Hybrid search scoped to one document | Bearer JWT |
+| **Jobs & Chunks** | `GET` | `/api/v1/jobs/{job_id}` | Poll Celery job state (tenant-verified) | Bearer JWT |
+| **Jobs & Chunks** | `GET` | `/api/v1/chunks/{chunk_id}` | Inspect single chunk | Bearer JWT |
+| **Jobs & Chunks** | `DELETE` | `/api/v1/chunks/{chunk_id}` | Delete single chunk | Bearer JWT |
+| **Jobs & Chunks** | `GET` | `/api/v1/chunks/{chunk_id}/embedding` | Check chunk vector metadata | Bearer JWT |
+| **Search & RAG** | `POST` | `/api/v1/search` | Hybrid or semantic vector search | Bearer JWT |
+| **Search & RAG** | `POST` | `/api/v1/search/batch` | Batch search queries | Bearer JWT |
+| **Search & RAG** | `GET` | `/api/v1/search/history` | List user search history | Bearer JWT |
+| **Search & RAG** | `GET` | `/api/v1/search/statistics` | Get user search metrics | Bearer JWT |
+| **Search & RAG** | `POST` | `/api/v1/rag/query` | Run grounded RAG Q&A across workspace | Bearer JWT |
+| **Search & RAG** | `POST` | `/api/v1/rag/query/document/{document_id}` | Run RAG Q&A on a single document | Bearer JWT |
+| **Search & RAG** | `GET` | `/api/v1/rag/models` | List available LLM models | Bearer JWT |
+| **Search & RAG** | `GET` | `/api/v1/rag/providers` | List configured LLM provider status | Bearer JWT |
+| **Search & RAG** | `GET` | `/api/v1/rag/statistics` | Get user RAG usage statistics | Bearer JWT |
+| **Chat** | `POST` | `/api/v1/chat/session` | Create conversation session | Bearer JWT |
+| **Chat** | `GET` | `/api/v1/chat/sessions` | List user conversation sessions | Bearer JWT |
+| **Chat** | `GET` | `/api/v1/chat/session/{session_id}` | Get session & message history | Bearer JWT |
+| **Chat** | `PUT` | `/api/v1/chat/session/{session_id}` | Rename conversation thread | Bearer JWT |
+| **Chat** | `DELETE` | `/api/v1/chat/session/{session_id}` | Delete conversation thread | Bearer JWT |
+| **Chat** | `POST` | `/api/v1/chat/session/{session_id}/message` | Send message (supports SSE streaming) | Bearer JWT |
+| **Chat** | `POST` | `/api/v1/chat/chat` | Stream chat completion (creates/uses session) | Bearer JWT |
+| **Agent** | `POST` | `/api/v1/agent/chat` | Execute bounded multi-tool agent run | Bearer JWT |
+| **Agent** | `GET` | `/api/v1/agent/tools` | List available agent tools for user | Bearer JWT |
+| **Agent** | `POST` | `/api/v1/agent/tools/test` | Test single agent tool execution | Bearer JWT |
+| **Agent** | `GET` | `/api/v1/agent/statistics` | Get agent run/latency metrics | Bearer JWT |
+| **Dashboard** | `GET` | `/api/v1/dashboard/statistics` | Aggregated workspace analytics | Bearer JWT |
+| **Memories** | `POST` | `/api/v1/memories` | Store persistent user memory | Bearer JWT |
+| **Memories** | `GET` | `/api/v1/memories` | List/filter user memories | Bearer JWT |
+| **Memories** | `GET` | `/api/v1/memories/search` | Search stored memories | Bearer JWT |
+| **Memories** | `GET` | `/api/v1/memories/{memory_id}` | Get single memory | Bearer JWT |
+| **Memories** | `PATCH` | `/api/v1/memories/{memory_id}` | Update memory content/category | Bearer JWT |
+| **Memories** | `DELETE` | `/api/v1/memories/{memory_id}` | Soft-delete memory | Bearer JWT |
+| **Integrations** | `GET` | `/api/v1/oauth/connections` | List connected apps metadata | Bearer JWT |
+| **Integrations** | `GET` | `/api/v1/oauth/{provider}/authorize` | Start OAuth consent flow (`github`, `google_drive`) | Bearer JWT |
+| **Integrations** | `GET` | `/api/v1/oauth/{provider}/callback` | Provider redirect callback / SPA handoff | Session / Handoff |
+| **Integrations** | `POST` | `/api/v1/oauth/{provider}/callback` | Exchange code & store encrypted tokens | Bearer JWT |
+| **Integrations** | `POST` | `/api/v1/oauth/{provider}/disconnect` | Revoke connected app tokens | Bearer JWT |
+
+</details>
+
+---
+
+## Project Structure
+
+```text
 Enterprise-RAG-AI-Assistant/
-├── .github/
-│   └── workflows/
-│       └── ci.yml                   # 3-stage CI: backend, frontend, docker
 ├── backend/
+│   ├── alembic/                  # Database migrations (13 revisions, head e7f8a9b0c1d2)
 │   ├── app/
-│   │   ├── agents/
-│   │   │   ├── agent_service.py     # ReAct orchestration loop
-│   │   │   ├── base_tool.py         # BaseTool abstract class
-│   │   │   ├── registry.py          # Tool registration and permission enforcement
-│   │   │   └── tools/
-│   │   │       ├── semantic_search.py
-│   │   │       ├── document_lookup.py
-│   │   │       ├── citation.py
-│   │   │       └── conversation_history.py
-│   │   ├── api/v1/endpoints/
-│   │   │   ├── auth.py              # POST /auth/register|login|refresh
-│   │   │   ├── documents.py         # Document CRUD and upload
-│   │   │   ├── chat.py              # SSE streaming chat sessions
-│   │   │   ├── rag.py               # RAG query endpoints
-│   │   │   ├── search.py            # Hybrid search endpoints
-│   │   │   ├── agent.py             # Agent chat and tool management
-│   │   │   ├── dashboard.py         # Workspace statistics
-│   │   │   └── health.py            # Health, readiness, liveness, metrics
-│   │   ├── models/
-│   │   │   ├── chunk.py             # Vector(768) column + HNSW index
-│   │   │   ├── document.py
-│   │   │   ├── user.py
-│   │   │   ├── chat_models.py
-│   │   │   ├── agent_models.py      # AgentRun, AgentToolCall
-│   │   │   └── rag_query.py
-│   │   ├── processors/
-│   │   │   ├── pdf_processor.py     # PyMuPDF extraction
-│   │   │   ├── docx_processor.py    # python-docx extraction
-│   │   │   └── txt_processor.py     # charset-normalizer extraction
-│   │   ├── services/
-│   │   │   ├── retrieval_service.py # Dense, lexical, RRF, hybrid search
-│   │   │   ├── rag_service.py       # Pipeline: retrieval, rerank, generate
-│   │   │   ├── chunking_service.py  # tiktoken recursive splitter
-│   │   │   ├── embedding_service.py # BAAI/bge-base-en-v1.5 lazy loading
-│   │   │   ├── llm_providers.py     # Gemini API client and SSE streaming
-│   │   │   ├── auth_service.py      # JWT issuance and verification
-│   │   │   └── cache_service.py     # Redis search result caching
-│   │   └── tasks/
-│   │       ├── celery_app.py        # Celery application configuration
-│   │       └── document_tasks.py    # Async extract, chunk, embed pipeline
-│   ├── tests/                       # pytest test suite (13 modules)
-│   ├── alembic/                     # Database migrations
-│   ├── requirements.txt             # Pinned Python dependencies
-│   └── pyproject.toml               # Ruff, Black, MyPy configuration
+│   │   ├── agents/               # LangGraph / ToolRegistry & personal app tools
+│   │   ├── api/v1/endpoints/     # FastAPI route handlers
+│   │   ├── config/               # Typed pydantic-settings & OpenAPI metadata
+│   │   ├── core/                 # JWT, AES-GCM vault crypto, logging, exceptions
+│   │   ├── db/                   # Async SQLAlchemy engine & Neon/Upstash URL helpers
+│   │   ├── middleware/           # CORS, security headers, body limit, rate limiting
+│   │   ├── models/               # SQLAlchemy ORM models
+│   │   ├── processors/           # PDF, DOCX, TXT extraction & normalization
+│   │   ├── schemas/              # Pydantic request/response contracts
+│   │   ├── services/             # RAG, retrieval, embedding, R2/local storage, OAuth, chat, memory
+│   │   └── tasks/                # Celery app & async document/embedding tasks
+│   ├── tests/                    # Backend pytest suite (unit, security, isolation, regression)
+│   ├── .env.example              # Backend environment variable template
+│   ├── Dockerfile                # Multi-stage backend image
+│   ├── requirements.txt          # Full local/container dependencies (with SentenceTransformers)
+│   └── requirements-render.txt   # Lightweight Render free-tier requirements (no PyTorch)
 ├── frontend/
-│   └── src/
-│       └── app/
-│           ├── (auth)/              # Login and register pages
-│           ├── chat/                # Multi-turn chat with SSE
-│           ├── documents/           # Document manager
-│           ├── agent/               # Agent interface
-│           ├── dashboard/           # Analytics dashboard
-│           ├── search/              # Hybrid search explorer
-│           ├── playground/          # RAG query playground
-│           └── settings/            # User settings
-├── docs/                            # Architecture and operational guides
-├── scripts/                         # Benchmarking, load testing, backup utilities
-├── docker/
-├── docker-compose.yml
-├── Dockerfile
-├── DEPLOYMENT.md
-└── README.md
+│   ├── src/
+│   │   ├── app/                  # Next.js App Router pages (/chat, /agent, /documents, /search, /settings, ...)
+│   │   ├── components/           # UI layout, timeline, and workspace components
+│   │   └── lib/                  # Typed API client, auth refresh, SSE stream, OAuth UI state helpers
+│   ├── tests/                    # Frontend node --test unit tests (*.test.mjs)
+│   ├── .env.production           # Frontend production env template
+│   ├── Dockerfile                # Multi-stage standalone Next.js image
+│   └── package.json              # Node dependencies & scripts
+├── docs/                         # Architecture, API, database, security & operations guides
+├── docker-compose.yml            # Full 6-service local Docker stack
+├── Dockerfile                    # Single-container supervisord build (PORT=7860)
+├── supervisord.conf              # Uvicorn + Celery process supervisor config
+└── LICENSE                       # MIT License
 ```
 
 ---
 
-## 7. Local Development Setup
+## Local Installation and Setup
 
 ### Prerequisites
 
-| Requirement | Version |
-|---|---|
-| Python | 3.12 |
-| Node.js | 20 |
-| Git | any recent |
-| Redis | 7 (Docker or local) |
-| PostgreSQL | 16 with pgvector extension |
+- **Python** `3.12+`
+- **Node.js** `20+` and `npm`
+- **PostgreSQL 16+** with `pgvector` extension (or Docker)
+- **Redis 7+** (or Docker / Memurai / Windows Redis)
 
-### Backend Environment
+### 1. Clone and Configure Environment
 
-```powershell
-Copy-Item backend\.env.example backend\.env
+```bash
+git clone https://github.com/Hariom9951/Enterprise-RAG-AI-Assistant.git
+cd Enterprise-RAG-AI-Assistant
 ```
 
-Key variables to configure (never commit real values):
+Copy the backend template and populate your local values (never commit `backend/.env`):
 
-```env
-# Database
-DATABASE_URL=postgresql+asyncpg://raguser:ragpassword@localhost:5432/ragdb
-
-# Redis
-REDIS_URL=redis://localhost:6379/0
-
-# Security -- generate with: python -c "import secrets; print(secrets.token_hex(32))"
-SECRET_KEY=your_strong_random_secret_key
-
-# Google Gemini
-LLM_PROVIDER=gemini
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.0-flash
-
-# Embedding (runs locally, no API key needed)
-EMBEDDING_MODEL=BAAI/bge-base-en-v1.5
-EMBEDDING_DEVICE=cpu
-
-# App
-ENVIRONMENT=development
-DEBUG=false
+```bash
+cp backend/.env.example backend/.env
 ```
 
-### Frontend Environment
+Generate cryptographic keys for `SECRET_KEY` and `ENCRYPTION_MASTER_KEY`:
 
-```env
-# frontend/.env.local
-NEXT_PUBLIC_API_URL=http://127.0.0.1:8000/api/v1
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-### Python Virtual Environment
+### 2. Start PostgreSQL (`pgvector`) & Redis
 
-```powershell
+Using Docker for dependencies only, or run local Postgres/Redis instances on ports `5432` and `6379`:
+
+```bash
+docker compose up -d postgres redis
+```
+
+### 3. Backend Setup & Database Migrations
+
+```bash
 cd backend
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
 ```
 
-### Database Migration
+Activate the virtual environment:
 
-```powershell
-# With PostgreSQL running:
+```bash
+# Linux / macOS
+source .venv/bin/activate
+
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+```
+
+Install dependencies and apply Alembic migrations:
+
+```bash
+pip install -r requirements.txt
 alembic upgrade head
 ```
 
----
+### 4. Run Backend API & Celery Worker
 
-## 8. Run Locally
+Terminal 1 — FastAPI API server (`http://localhost:8000`):
 
-Four terminal sessions are required.
-
-**Terminal 1 — Redis**
-```powershell
-docker run -p 6379:6379 redis:7-alpine
+```bash
+cd backend
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-**Terminal 2 — Celery Worker**
-```powershell
+Terminal 2 — Celery worker:
+
+```bash
 cd backend
-.venv\Scripts\Activate.ps1
+# Linux / macOS
 celery -A app.tasks.celery_app worker --loglevel=info
+
+# Windows
+celery -A app.tasks.celery_app worker --loglevel=info --pool=solo
 ```
 
-**Terminal 3 — FastAPI Backend**
-```powershell
-cd backend
-.venv\Scripts\Activate.ps1
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
+### 5. Frontend Setup & Run
 
-**Terminal 4 — Next.js Frontend**
-```powershell
+Terminal 3 — Next.js frontend (`http://localhost:3000`):
+
+```bash
 cd frontend
-npm install --legacy-peer-deps
+npm install
 npm run dev
 ```
 
-### Service URLs
-
-| Service | URL |
-|---|---|
-| Frontend | http://localhost:3000 |
-| Backend API | http://127.0.0.1:8000 |
-| Swagger UI | http://127.0.0.1:8000/docs |
-| ReDoc | http://127.0.0.1:8000/redoc |
-| Health Check | http://127.0.0.1:8000/api/v1/health |
+*(Ensure `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1` matches your backend URL in development.)*
 
 ---
 
-## 9. Document Ingestion
+## Environment Variables
 
-```
-POST /api/v1/documents/upload
-         |
-         +-- MIME validation (PDF, DOCX, TXT)
-         +-- SHA-256 checksum computed
-         +-- Document record created (status: pending)
-         +-- Celery task dispatched
-                  |
-                  +-- Text extracted by format-specific processor
-                  +-- Language detected per chunk
-                  +-- Text split recursively (tiktoken, 500t / 50t overlap)
-                  +-- Chunk SHA-256 hashes computed (duplicate detection)
-                  +-- BAAI/bge-base-en-v1.5 encodes chunks -> 768-dim vectors
-                  +-- Vectors + metadata written to PostgreSQL
-                           +-- HNSW index updated automatically
-```
+Based on [backend/.env.example](./backend/.env.example), [settings.py](./backend/app/config/settings.py), and [frontend/.env.production](./frontend/.env.production):
 
-**Supported file types**: PDF, DOCX, TXT
+### Backend (`backend/.env`)
 
-The upload endpoint validates MIME type and file size before accepting the file. Processing is fully asynchronous — the API returns `201 Created` immediately and the document transitions from `pending` → `processing` → `processed` (or `failed`) as the Celery worker completes each stage.
-
----
-
-## 10. API Capabilities
-
-All routes are under `/api/v1` and require a valid JWT `Authorization: Bearer <token>` header.
-
-| Feature | Endpoint | Method | Description |
+| Variable | Purpose | Required | Safe Example Placeholder |
 |---|---|---|---|
-| Register | `/auth/register` | POST | Create user account |
-| Login | `/auth/login` | POST | Authenticate; receive access and refresh tokens |
-| Refresh token | `/auth/refresh` | POST | Exchange refresh token for new access token |
-| Upload document | `/documents/upload` | POST | Ingest PDF, DOCX, or TXT file |
-| List documents | `/documents` | GET | Paginated list of user's documents |
-| Get document | `/documents/{id}` | GET | Document metadata and status |
-| Rename document | `/documents/{id}` | PUT | Update display name |
-| Delete document | `/documents/{id}` | DELETE | Remove document and all associated chunks |
-| Job status | `/jobs/{task_id}` | GET | Celery task processing status |
-| Create chat session | `/chat/session` | POST | Initialise a new conversation |
-| List chat sessions | `/chat/sessions` | GET | All conversations owned by the user |
-| Get chat session | `/chat/session/{id}` | GET | Session with full message history |
-| Rename chat session | `/chat/session/{id}` | PUT | Update session title |
-| Delete chat session | `/chat/session/{id}` | DELETE | Remove session and all messages |
-| Chat message SSE | `/chat/session/{id}/message` | POST | Send message; receive SSE stream |
-| Global hybrid search | `/search` | POST | Semantic + keyword hybrid retrieval |
-| Search history | `/search/history` | GET | Past search query log |
-| Global RAG query | `/rag/query` | POST | Full RAG pipeline: retrieve, generate, cite |
-| Scoped RAG query | `/rag/query/{doc_id}` | POST | RAG scoped to a single document |
-| Available models | `/rag/models` | GET | List configured LLM providers and models |
-| Agent chat | `/agent/chat` | POST | Run bounded ReAct agent |
-| List agent tools | `/agent/tools` | GET | All registered agent tools and schemas |
-| Test agent tool | `/agent/tools/test` | POST | Directly invoke a registered tool |
-| Agent statistics | `/agent/statistics` | GET | Aggregate run and tool usage stats |
-| Dashboard stats | `/dashboard/statistics` | GET | User-scoped system metrics |
-| Health | `/health` | GET | Component health: API, DB, Redis |
-| Readiness | `/ready` | GET | Container readiness probe |
-| Liveness | `/live` | GET | Fast process liveness probe |
-| Metrics | `/metrics` | GET | psutil system performance metrics |
+| `ENVIRONMENT` | Runtime mode (`development` \| `staging` \| `production`) | Yes | `development` |
+| `DEBUG` | Debug logs / SQL echo (forced `False` in `production`) | No | `false` |
+| `PORT` | Server port (`8000` local, `7860` container default) | No | `8000` |
+| `WORKERS` | Uvicorn worker count | No | `1` |
+| `LOG_FORMAT` | `text` (local) or `json` (containers/prod) | No | `text` |
+| `DATABASE_URL` | PostgreSQL (+ `pgvector`) connection string | Yes | `postgresql+asyncpg://raguser:ragpassword@localhost:5432/ragdb` |
+| `REDIS_URL` | Redis URL (`redis://` local or `rediss://` TLS TCP) | Yes | `redis://localhost:6379/0` |
+| `USE_CELERY_WORKER` | `true` for Celery worker, `false` for in-process `BackgroundTasks` | No | `true` |
+| `SECRET_KEY` | JWT signing secret (`>= 32` chars in production) | Yes | `your_64_hex_char_secret_key_here` |
+| `ENCRYPTION_MASTER_KEY` | 32-byte (`64` hex char) AES-256-GCM OAuth vault key | For OAuth | `your_64_hex_char_master_key_here` |
+| `ALLOWED_ORIGINS` | Allowed CORS frontend origins (no `*` with credentials in prod) | Yes | `http://localhost:3000` |
+| `ALLOW_CREDENTIALS` | Enable CORS credentials | No | `true` |
+| `STORAGE_BACKEND` | `local` filesystem or `r2` (Cloudflare R2) | No | `local` |
+| `STORAGE_DIR` | Local upload/temp path | No | `storage` |
+| `R2_ACCOUNT_ID` | Cloudflare R2 account ID | If `r2` | `your_cloudflare_account_id` |
+| `R2_ACCESS_KEY_ID` | Cloudflare R2 access key ID | If `r2` | `your_r2_access_key_id` |
+| `R2_SECRET_ACCESS_KEY` | Cloudflare R2 secret access key | If `r2` | `your_r2_secret_access_key` |
+| `R2_BUCKET_NAME` | Cloudflare R2 bucket name | If `r2` | `nexusai-documents` |
+| `R2_ENDPOINT_URL` | Optional explicit R2 S3 endpoint override | No | `https://<account_id>.r2.cloudflarestorage.com` |
+| `LLM_PROVIDER` | Primary chat/RAG provider (`gemini` or `groq`) | Yes | `gemini` |
+| `GEMINI_API_KEY` | Google AI Studio / Gemini API key | Yes | `your_api_key_here` |
+| `GEMINI_MODEL` | Gemini chat model identifier | No | `gemini-2.0-flash` |
+| `GROQ_API_KEY` | Groq Cloud API key | Optional | `your_api_key_here` |
+| `GROQ_MODEL` | Groq model identifier | No | `llama-3.3-70b-versatile` |
+| `EMBEDDING_PROVIDER` | `local` (`BGE`) or `gemini` (`gemini-embedding-001`) | No | `local` |
+| `EMBEDDING_MODEL` | Embedding model name | No | `BAAI/bge-base-en-v1.5` |
+| `VECTOR_DIMENSION` | Embedding vector dimensions | No | `768` |
+| `OAUTH_REDIRECT_BASE_URL` | Backend public origin for OAuth callbacks (`https://` in prod) | For OAuth | `http://localhost:8000` |
+| `FRONTEND_URL` | Frontend SPA origin for OAuth post-consent handoff | For OAuth | `http://localhost:3000` |
+| `GITHUB_CLIENT_ID` | GitHub OAuth App Client ID | Optional | `your_github_client_id` |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth App Client Secret | Optional | `your_github_client_secret` |
+| `GITHUB_OAUTH_SCOPES` | GitHub OAuth scopes | No | `repo` |
+| `GOOGLE_CLIENT_ID` | Google OAuth Client ID (Drive) | Optional | `your_google_client_id` |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth Client Secret (Drive) | Optional | `your_google_client_secret` |
+| `GOOGLE_DRIVE_OAUTH_SCOPES` | Google Drive read-only scope | No | `https://www.googleapis.com/auth/drive.readonly` |
+
+### Frontend (`frontend/`)
+
+| Variable | Purpose | Required | Safe Example Placeholder |
+|---|---|---|---|
+| `NEXT_PUBLIC_API_URL` | Public backend API base URL accessed by the browser | Yes | `http://localhost:8000/api/v1` |
+| `API_INTERNAL_URL` | Internal backend URL for containerized SSR calls | Docker | `http://backend:8000/api/v1` |
 
 ---
 
-## 11. Testing and Quality
+## Docker Setup
 
-### Backend Test Suite
+[docker-compose.yml](./docker-compose.yml) defines the full 6-service local stack on bridge network `rag_network`:
 
-```powershell
-cd backend
-pytest -v
-# Parallel execution:
-pytest -n auto
+- **`postgres`** (`pgvector/pgvector:pg16`, port `5432`) -> volume `postgres_data`
+- **`redis`** (`redis:7-alpine`, port `6379`)
+- **`backend`** (FastAPI on port `8000`, `depends_on: postgres, redis` healthy) -> volumes `backend_logs`, `rag_storage`
+- **`celery_worker`** (Celery ingestion/embedding worker) -> shares `rag_storage`
+- **`celery_beat`** (Daily midnight `cleanup_temp_storage` scheduler) -> shares `rag_storage`
+- **`frontend`** (Next.js standalone server on port `3000`, `depends_on: backend` healthy)
+
+### Start & Stop Commands
+
+```bash
+# Build and start all services in detached mode
+docker compose up -d --build
+
+# Run database migrations inside the backend container (if needed)
+docker compose exec backend alembic upgrade head
+
+# View logs
+docker compose logs -f backend celery_worker
+
+# Stop containers (preserves Postgres & upload volumes)
+docker compose down
+
+# Stop and delete all persistent volumes
+docker compose down -v
 ```
 
-The test suite covers 13 modules: authentication flows, document CRUD, chunking edge cases, embedding generation, retrieval (dense, lexical, hybrid, RRF), RAG service, agent orchestration, Celery task dispatch, and health endpoints. Tests use an in-memory SQLite database via `aiosqlite` with SQLAlchemy dialect detection — no external PostgreSQL instance is required to run the full suite locally.
+---
 
-### Quality Gates
+## Deployment
 
-```powershell
-cd backend
-ruff check app tests           # Linter
-ruff format --check app tests  # Formatter
-mypy app                       # Type checker (Python 3.12)
-bandit -r app/ -ll -ii         # Security scanner
-```
+> **Status:** Target cloud architecture is **configured in the repository and not yet deployed live**. None of the external cloud endpoints below should be treated as live until provisioned and verified.
 
-```powershell
-cd frontend
-npm run lint   # ESLint
-npm run build  # TypeScript compile + Next.js production bundle
-```
+### Target Free-Tier Cloud Architecture
 
-### GitHub Actions CI Pipeline
-
-Three-stage pipeline running on every push and pull request to `main`, `master`, and `develop`:
-
-| Stage | Job | What Runs |
+| Component | Target Platform | Verified Configuration Notes |
 |---|---|---|
-| 1 | `backend-ci` | Ruff lint, Ruff format check, MyPy, Bandit, pytest with real PostgreSQL + Redis services |
-| 2 | `frontend-ci` | ESLint, Next.js production build |
-| 3 | `docker-ci` (requires 1 + 2) | Docker build for backend and frontend images |
+| **Frontend** | **Vercel** (Hobby) | Root directory `frontend/`; set `NEXT_PUBLIC_API_URL=https://<render-service>.onrender.com/api/v1`. Calls FastAPI directly so SSE streaming is not buffered by Next.js routes. |
+| **Backend API** | **Render** (Free Web Service) | Root directory `backend/`; build `pip install -r requirements-render.txt`; start `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers`. Uses `EMBEDDING_PROVIDER=gemini` (avoids PyTorch OOM on 512 MB RAM) and `USE_CELERY_WORKER=false` (uses `BackgroundTasks` instead of a paid worker). |
+| **Database** | **Neon** (Free Postgres + `pgvector`) | URL normalization in [url_utils.py](./backend/app/db/url_utils.py) strips `sslmode`/`channel_binding` query params incompatible with `asyncpg`. Run `alembic upgrade head` against Neon before serving traffic. |
+| **Redis** | **Upstash Redis** (Free TLS TCP) | Configure `REDIS_URL` with the `rediss://...` TLS TCP URL (not the REST URL), as `redis.asyncio` and `OAuthStateService` Lua `GETDEL` require Redis TCP commands. |
+| **Object Storage** | **Cloudflare R2** | Set `STORAGE_BACKEND=r2` + R2 credentials so uploaded PDFs/DOCX/TXT survive Render's ephemeral disk restarts. *(Requires activating R2 on Cloudflare with a payment method on file; `STORAGE_BACKEND=local` remains available for temporary/local setups.)* |
+| **LLM & Embeddings** | **Google Gemini & Groq** | Controlled via `GEMINI_API_KEY` and `GROQ_API_KEY`. |
 
-CI uses Python 3.12 and Node.js 20, matching the production targets.
-
----
-
-## 12. Security
-
-| Control | Implementation |
-|---|---|
-| **Authentication** | JWT HS256 access tokens with 30-minute TTL |
-| **Refresh token rotation** | 7-day single-use refresh tokens |
-| **Password storage** | bcrypt via passlib; plaintext is never stored |
-| **Password policy** | 8+ characters, uppercase, digit, special character required |
-| **RBAC** | `user` and `admin` roles enforced at API route and ToolRegistry level |
-| **Data isolation** | All queries filter by `user_id`; no cross-user data access |
-| **Prompt injection protection** | Regex scan blocks known jailbreak patterns before agent loop |
-| **Bounded agent execution** | Max 5 tool calls, 60-second budget; no unrestricted DB access from LLM |
-| **No raw LLM database access** | LLM interacts only through ToolRegistry-registered tools |
-| **Secret management** | All secrets via environment variables; `.env` excluded from version control |
-| **File validation** | MIME type and size validated at upload before processing begins |
-| **Static security analysis** | Bandit runs on every CI push |
-| **Audit trail** | Every agent run, tool call, search query, and RAG query persisted to DB |
+**Production OAuth Redirect URIs to configure once deployed:**
+- GitHub OAuth App: `https://<your-backend-domain>/api/v1/oauth/github/callback`
+- Google Cloud Console (Drive): `https://<your-backend-domain>/api/v1/oauth/google_drive/callback`
 
 ---
 
-## 13. Environment Configuration
+## Security
 
-All configuration is loaded by pydantic-settings from environment variables. Copy `backend/.env.example` to `backend/.env`.
+Security controls verified directly in source modules:
 
-| Variable | Description |
-|---|---|
-| `DATABASE_URL` | PostgreSQL async connection string |
-| `REDIS_URL` | Redis connection string |
-| `SECRET_KEY` | JWT signing secret — generate with `secrets.token_hex(32)` |
-| `ALGORITHM` | JWT algorithm (`HS256` default; `RS256` for asymmetric) |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token TTL (default: 30) |
-| `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh token TTL (default: 7) |
-| `LLM_PROVIDER` | LLM backend — `gemini` (sole supported provider) |
-| `GEMINI_API_KEY` | Google Gemini API key |
-| `GEMINI_MODEL` | Gemini model name (default: `gemini-2.0-flash`) |
-| `EMBEDDING_MODEL` | Hugging Face model name (default: `BAAI/bge-base-en-v1.5`) |
-| `EMBEDDING_DEVICE` | `cpu` or `cuda` |
-| `ENVIRONMENT` | `development`, `staging`, or `production` |
-| `DEBUG` | Enable debug mode |
-| `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
-| `LOG_FORMAT` | `text` for local; `json` for production containers |
-| `ALLOWED_ORIGINS` | Comma-separated CORS origin list |
-| `PORT` | Server port (default: `8000` locally; `7860` for Hugging Face Spaces) |
-
-> **Google Gemini is the sole LLM provider.** `LLM_PROVIDER` must be set to `gemini`. No other providers are currently integrated.
+- **Password & Token Security:** `bcrypt` password hashing, anti-enumeration generic login failures, HS256 JWTs, and tracked single-use SHA-256 refresh tokens with full-family theft revocation in Redis + PostgreSQL fallback ([auth_service.py](./backend/app/services/auth_service.py), [token_revocation_service.py](./backend/app/services/token_revocation_service.py)).
+- **OAuth Hardening:** CSPRNG state (`256`-bit), atomic single-use Lua `GETDEL` consumption bound to `user_id` and `provider`, RFC 7636 PKCE (`S256`) for Google Drive, strict frontend redirect origin checks, and fail-closed HTTP `503` if Redis is unavailable ([oauth_state_service.py](./backend/app/services/oauth_state_service.py)).
+- **Encrypted Credential Vault:** Provider access/refresh tokens are encrypted at rest with AES-256-GCM using a dedicated `ENCRYPTION_MASTER_KEY` and associated authenticated data ([encryption.py](./backend/app/core/encryption.py)).
+- **Upload & API Protections:** Extension allowlist (`.pdf`, `.docx`, `.txt`), MIME-type parity, magic-byte validation (`%PDF`, `PK\x03\x04` — bypassed only under `pytest`), `50 MB` streaming size cap, UUID disk keys, CORS origin enforcement in production, `SecurityHeadersMiddleware` (CSP, `X-Frame-Options: DENY`, `nosniff`, production HSTS), `RateLimitingMiddleware` (stricter bucket for `/auth/login`, `/auth/register`, `/auth/refresh`), and parameterized SQLAlchemy queries.
+- **Agent Guardrails:** Regex prompt-injection filtering, strict per-user `user_id` ownership checks inside every tool, capped `5`-call / `60s` execution loop, and masked error outputs.
 
 ---
 
-## 14. Deployment Status
+## Limitations
 
-| Milestone | Status |
-|---|---|
-| Source code on GitHub | Complete |
-| GitHub Actions CI passing | Complete |
-| Docker build (backend + frontend) | Complete |
-| Bandit security scan passing | Complete |
-| Local application verified | Complete |
-| Production deployment | In progress — next phase |
-
-> Production deployment is not yet complete. The codebase, CI pipeline, and Docker images are structurally production-ready. Cloud deployment is the active next milestone.
+- **Supported Document Types & Size:** Only `.pdf`, `.docx`, and `.txt` uploads up to `50 MB` (`MAX_UPLOAD_SIZE_MB`) are supported; OCR for scanned image PDFs is not included.
+- **Free-Tier Resource Constraints:** Render Free services provide `512 MB` RAM and spin down after 15 minutes of inactivity (~50–60s cold start), so local PyTorch/BGE embeddings must be replaced with `EMBEDDING_PROVIDER=gemini` on Render.
+- **Embedding Model Consistency:** `BAAI/bge-base-en-v1.5` (`local`) and `gemini-embedding-001` (`gemini`) both emit 768-dimensional vectors, but their vector spaces are not cross-compatible — do not mix vectors from different models in the same database without re-embedding all documents.
+- **External API & Redis Limits:** LLM/embedding calls are subject to Gemini and Groq free-tier rate/quota limits; Upstash Free limits (`250 MB` RAM, `500,000` commands/month) can be quickly consumed if a constantly polling Celery worker is attached to it.
+- **R2 Card Requirement:** Enabling Cloudflare R2's free tier (`10 GB-month`) requires adding a payment card on file.
+- **Client Token Storage:** Browser JWT access/refresh tokens are stored in `localStorage` ([auth.ts](./frontend/src/lib/auth.ts)) rather than `HttpOnly` cookies.
+- **Unauthenticated Telemetry Endpoint:** `GET /api/v1/metrics` currently exposes system CPU/memory/queue stats without authentication.
 
 ---
 
-## 15. Cost-Conscious Deployment Plan
+## Roadmap
 
-The intended deployment target is zero out-of-pocket cost using free tiers and student credits:
+### Implemented
+- Multi-tenant JWT authentication with refresh-token rotation & revocation
+- PDF/DOCX/TXT ingestion, chunking, `pgvector` HNSW hybrid search + RRF + reranking
+- Streaming RAG chat (Gemini & Groq), conversation persistence, and grounded citations
+- Bounded LangGraph/ToolRegistry AI Agent Workspace
+- GitHub & Google Drive OAuth 2.0 integrations with AES-256-GCM vault encryption
+- Persistent User Memory CRUD + semantic/keyword retrieval
+- Dual storage/embedding/background-task adapters (`local`/`r2`, `local`/`gemini`, Celery/`BackgroundTasks`)
 
-| Component | Planned Platform |
-|---|---|
-| **Frontend** | Vercel free tier (native Next.js deployment) |
-| **Backend** | Hugging Face Spaces free CPU tier or student cloud credits |
-| **Database** | Neon PostgreSQL free tier (includes pgvector) |
-| **LLM** | Google Gemini API free tier quota |
-| **Redis / Celery** | Upstash Redis free tier or student-credit infrastructure |
+### In Progress
+- Cloud deployment provisioning and live end-to-end validation across Vercel, Render, Neon, Upstash, and Cloudflare R2
+- Capturing UI screenshots/walkthrough assets for documentation
 
-The `backend/.env.example` includes commented-out configuration for Neon and Upstash. The backend `PORT` defaults to `7860` to match Hugging Face Spaces expectations.
-
-> Platform free tier terms are subject to change. Verify current availability before deploying.
-
----
-
-## 16. Known Limitations
-
-- **Gemini API quota** — All generation is subject to Google Gemini free-tier rate limits and daily quotas. When quota is exhausted, the API returns a graceful degraded response via `LLMQuotaExhaustedError`: retrieved citations are preserved; generation is skipped.
-- **CPU-only embeddings** — `BAAI/bge-base-en-v1.5` runs on CPU by default. Embedding large documents is slower on free-tier infrastructure. The model is lazy-loaded to avoid cold-start memory exhaustion.
-- **Lexical search** — Current keyword retrieval uses SQL `ILIKE` token matching rather than PostgreSQL `tsvector` full-text search. This is sufficient for moderate corpus sizes but does not scale as efficiently as native FTS at very high document volumes.
-- **Single LLM provider** — Only Google Gemini is integrated. There is no fallback LLM if Gemini is unavailable.
-- **Bounded agent tool set** — The agent is intentionally limited to four tools. Complex multi-step workflows may exceed these boundaries.
+### Planned
+- Complete Gmail and LinkedIn OAuth/tool activation (currently `501` stubs)
+- Migrate browser JWT persistence to `HttpOnly` cookies
+- Add OCR support for scanned PDFs and protect `/api/v1/metrics` behind admin auth or proxy rules
 
 ---
 
-## 17. Future Roadmap
+## Contributing
 
-- [ ] Complete production deployment (Vercel + Hugging Face Spaces / Neon + Upstash)
-- [ ] Frontend and backend production environment hardening (HTTPS, CORS, secrets management)
-- [ ] PostgreSQL `tsvector` full-text search to replace ILIKE-based lexical retrieval
-- [ ] Retrieval evaluation pipeline (precision@k, recall@k, MRR)
-- [ ] Observability stack (structured JSON logs, Prometheus metrics, Grafana dashboard)
-- [ ] Additional agent tools (web search, document summarisation)
-- [ ] Multi-modal document support (image extraction from PDFs)
-- [ ] GPU-accelerated embedding for production throughput
-- [ ] Admin panel for user management and corpus-level analytics
+Contributions follow the branch naming, Conventional Commits, and PR guidelines in [CONTRIBUTING.md](./CONTRIBUTING.md):
 
----
-
-## 18. Why This Project Is Technically Interesting
-
-This section is intended for engineering interviews and technical discussions.
-
-**Why PostgreSQL + pgvector instead of a dedicated vector database?**
-pgvector collocates vectors with relational metadata (user IDs, document ownership, timestamps) in a single ACID-compliant store. This eliminates the synchronisation problem that emerges when a separate vector store must be kept consistent with a relational database under concurrent writes. For an enterprise RAG system where ownership filtering is security-critical, pushing those constraints into the database rather than application code is the correct design. The HNSW index provides competitive ANN search performance without the operational overhead of a separate vector service.
-
-**Why BAAI/bge-base-en-v1.5 locally instead of a hosted embedding API?**
-Local embeddings eliminate per-embedding API costs, reduce latency for batch ingestion, avoid sending proprietary document content to a third-party service, and make the ingestion pipeline runnable without an internet connection. The model is lazy-loaded behind an `asyncio.Lock` to prevent thundering-herd problems on cold start.
-
-**Why hybrid retrieval (dense + lexical)?**
-Dense vector retrieval excels at semantic similarity but can miss documents containing exact query terminology without semantic overlap (product codes, acronyms, proper nouns). Lexical retrieval captures exact term matches. Hybrid search achieves better recall across both dimensions.
-
-**Why Reciprocal Rank Fusion?**
-RRF is score-normalisation-free — it fuses ranked lists based on position, not raw scores, avoiding the problem of calibrating similarity scores from heterogeneous retrieval systems. With `k=60` the algorithm is robust to outlier ranks. Candidates appearing in both lists receive a natural boost approximating ensemble agreement without requiring any training.
-
-**Why a multi-factor reranker instead of pure vector similarity?**
-Vector similarity is a proximity measure, not a relevance measure. A very old document with high similarity may be less relevant than a recent document on the same topic. The 30-day exponential freshness decay and metadata priority flags allow domain knowledge to influence ranking without retraining the embedding model.
-
-**Why Celery + Redis for document processing?**
-Document ingestion involves CPU-intensive operations (PDF extraction, tokenisation, embedding generation) that can take seconds to minutes. Running these synchronously in the request/response cycle would block API workers and cause client timeouts. Celery decouples upload acknowledgement from the processing pipeline, enabling horizontal scaling of workers independently of API servers.
-
-**Why Server-Sent Events instead of WebSockets?**
-SSE is unidirectional (server to client), which exactly matches the chat use case: the user sends one message, the server streams one response. SSE works natively over HTTP/1.1, is automatically reconnected by browsers, and requires no special proxy configuration. WebSockets would add bidirectional complexity for no benefit in this interaction pattern.
-
-**Why Gemini only?**
-Constraining to a single, well-defined provider reduces integration surface area and makes testing more deterministic. The `LLMProviderError` / `LLMQuotaExhaustedError` exception hierarchy allows graceful degradation (citations returned, generation skipped) when quota is exhausted.
-
-**How are citations grounded?**
-Every retrieved chunk carries its source document ID, filename, page number, and section title through the entire pipeline. The system prompt instructs Gemini to use numeric citation markers aligned to the numbered context entries. After generation, the `CitationTool` maps those indices back to chunk metadata and assembles a structured citation list. The LLM never invents source metadata — it only cites indices from the context it was given.
-
-**How does agent safety work?**
-The agent loop has three independent safety layers: (1) regex injection detection before any LLM call; (2) tool execution routed exclusively through `ToolRegistry`, which enforces permission levels and ownership before any database access; (3) hard limits (5 tool calls, 60 seconds) preventing runaway execution. The LLM cannot issue arbitrary SQL, access other users' data, or invoke tools not in the registry.
-
-**How does asynchronous ingestion maintain data consistency?**
-The upload endpoint creates a `Document` record with `status=pending` and returns the document ID synchronously. The Celery task transitions status through `pending → processing → processed` (or `failed`) with database writes at each stage. The frontend polls `/jobs/{task_id}` for status. Chunk records are only committed after the complete chunking and embedding pipeline succeeds, preventing partial-chunk states from appearing in search results.
-
----
-
-## 19. Author
-
-**Hariom** — [@Hariom9951](https://github.com/Hariom9951)
+1. **Fork** the repository on GitHub.
+2. **Create a branch** using an explicit prefix (`feature/`, `bugfix/`, `hotfix/`, `docs/`, `refactor/`).
+3. **Make changes** while keeping edits scoped and covered by offline tests.
+4. **Run local quality checks & tests:**
+   ```bash
+   # Backend (from backend/)
+   ruff check app tests
+   mypy app
+   pytest -q
+   ```
+   ```bash
+   # Frontend (from frontend/)
+   npm run lint
+   npx tsc --noEmit
+   npm test -- --watchAll=false
+   ```
+5. **Submit a Pull Request** against `main`.
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for full details (`Copyright (c) 2026 Hariom9951`).
+
+---
+
+## Author
+
+Developed by **Hariom9951** — [GitHub Profile](https://github.com/Hariom9951) · [Repository](https://github.com/Hariom9951/Enterprise-RAG-AI-Assistant)

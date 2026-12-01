@@ -245,6 +245,30 @@ class Settings(BaseSettings):
         default="storage",
         description="Path to local document storage folder.",
     )
+    storage_backend: Literal["local", "r2"] = Field(
+        default="local",
+        description="Document binary storage backend: 'local' disk or 'r2' (Cloudflare R2 S3-compatible).",
+    )
+    r2_account_id: str | None = Field(
+        default=None,
+        description="Cloudflare R2 account ID (used to build default S3 endpoint if R2_ENDPOINT_URL is unset).",
+    )
+    r2_access_key_id: str | None = Field(
+        default=None,
+        description="Cloudflare R2 S3 Access Key ID.",
+    )
+    r2_secret_access_key: SecretStr | None = Field(
+        default=None,
+        description="Cloudflare R2 S3 Secret Access Key.",
+    )
+    r2_bucket_name: str | None = Field(
+        default=None,
+        description="Cloudflare R2 bucket name for uploaded documents.",
+    )
+    r2_endpoint_url: str | None = Field(
+        default=None,
+        description="Optional explicit S3-compatible endpoint URL for Cloudflare R2.",
+    )
 
     # -------------------------------------------------------------------------
     # Phase 4: Asynchronous Processing
@@ -252,6 +276,13 @@ class Settings(BaseSettings):
     redis_url: str = Field(
         default="redis://localhost:6379/0",
         description="Redis connection URL for Celery message broker.",
+    )
+    use_celery_worker: bool = Field(
+        default=True,
+        description=(
+            "Dispatch document processing/embedding via Celery worker when True; "
+            "run in-process via FastAPI BackgroundTasks when False (free-tier single-service mode)."
+        ),
     )
 
     # -------------------------------------------------------------------------
@@ -280,6 +311,13 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Phase 7: Vector Embeddings
     # -------------------------------------------------------------------------
+    embedding_provider: Literal["local", "gemini"] = Field(
+        default="local",
+        description=(
+            "Embedding generation backend: 'local' (SentenceTransformers BGE) or "
+            "'gemini' (Gemini REST API, recommended for <=512 MB RAM containers)."
+        ),
+    )
     embedding_model: str = Field(
         default="BAAI/bge-base-en-v1.5",
         description="The SentenceTransformers model name or path.",
@@ -581,7 +619,28 @@ class Settings(BaseSettings):
                 )
 
         self._validate_oauth_settings()
+        self._validate_storage_settings()
         return self
+
+    def _validate_storage_settings(self) -> None:
+        """Ensure Cloudflare R2 credentials are present when storage_backend='r2'."""
+        if self.storage_backend != "r2":
+            return
+        has_endpoint = bool(
+            (self.r2_endpoint_url and self.r2_endpoint_url.strip())
+            or (self.r2_account_id and self.r2_account_id.strip())
+        )
+        has_key = bool(self.r2_access_key_id and self.r2_access_key_id.strip())
+        has_secret = bool(
+            self.r2_secret_access_key
+            and self.r2_secret_access_key.get_secret_value().strip()
+        )
+        has_bucket = bool(self.r2_bucket_name and self.r2_bucket_name.strip())
+        if not (has_endpoint and has_key and has_secret and has_bucket):
+            raise ValueError(
+                "STORAGE_BACKEND='r2' requires R2_BUCKET_NAME, R2_ACCESS_KEY_ID, "
+                "R2_SECRET_ACCESS_KEY, and either R2_ACCOUNT_ID or R2_ENDPOINT_URL."
+            )
 
     def _validate_oauth_settings(self) -> None:
         """Validate OAuth base URLs and GitHub/Google OAuth configuration completeness."""

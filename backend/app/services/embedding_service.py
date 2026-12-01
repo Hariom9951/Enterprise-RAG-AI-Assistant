@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import math
 import time
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -89,21 +91,98 @@ class EmbeddingService:
         assert cls._model is not None
         return cls._model
 
+    @staticmethod
+    def resolve_effective_model_name() -> str:
+        """Return the active embedding model name for the configured provider."""
+        if (
+            settings.embedding_provider == "gemini"
+            and settings.embedding_model == "BAAI/bge-base-en-v1.5"
+        ):
+            return "gemini-embedding-001"
+        return settings.embedding_model
+
+    @staticmethod
+    def _l2_normalize(vector: list[float]) -> list[float]:
+        """L2-normalize embedding vectors (recommended for MRL <3072 dims)."""
+        norm = math.sqrt(sum(v * v for v in vector))
+        if norm <= 0.0:
+            return vector
+        return [v / norm for v in vector]
+
+    async def _embed_batch_gemini(self, texts: list[str]) -> list[list[float]]:
+        """Generate embeddings using the Gemini REST batchEmbedContents endpoint."""
+        api_key = (settings.gemini_api_key or "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY must be configured when EMBEDDING_PROVIDER='gemini'."
+            )
+
+        model_name = self.resolve_effective_model_name()
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:batchEmbedContents"
+        )
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
+
+        all_vectors: list[list[float]] = []
+        # Gemini batchEmbedContents accepts up to 100 requests per call
+        for start in range(0, len(texts), 100):
+            slice_texts = texts[start : start + 100]
+            payload = {
+                "requests": [
+                    {
+                        "model": f"models/{model_name}",
+                        "content": {"parts": [{"text": text}]},
+                        "outputDimensionality": settings.vector_dimension,
+                    }
+                    for text in slice_texts
+                ]
+            }
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                resp = await client.post(url, json=payload, headers=headers)
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"Gemini embedding API failed with HTTP {resp.status_code}."
+                )
+            data = resp.json()
+            embeddings_list = data.get("embeddings", [])
+            if len(embeddings_list) != len(slice_texts):
+                raise RuntimeError(
+                    "Gemini embedding API returned an unexpected number of vectors."
+                )
+            for item in embeddings_list:
+                values = [float(v) for v in item.get("values", [])]
+                all_vectors.append(self._l2_normalize(values))
+
+        return all_vectors
+
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """
-        Asynchronously generate embeddings for a batch of texts using a threadpool.
+        Asynchronously generate embeddings for a batch of texts using the
+        configured embedding provider ('local' SentenceTransformers or 'gemini').
         """
-        start_time = time.perf_counter()
-        model = await self.get_model()
+        if not texts:
+            return []
 
-        # model.encode is synchronous and cpu-heavy; run in thread pool
-        embeddings = await asyncio.to_thread(
-            model.encode,
-            texts,
-            batch_size=settings.embedding_batch_size,
-            show_progress_bar=False,
-            convert_to_numpy=True,
-        )
+        start_time = time.perf_counter()
+        if settings.embedding_provider == "gemini":
+            vectors = await self._embed_batch_gemini(texts)
+        else:
+            model = await self.get_model()
+
+            # model.encode is synchronous and cpu-heavy; run in thread pool
+            embeddings = await asyncio.to_thread(
+                model.encode,
+                texts,
+                batch_size=settings.embedding_batch_size,
+                show_progress_bar=False,
+                convert_to_numpy=True,
+            )
+            vectors = [emb.tolist() for emb in embeddings]
+
         duration_ms = (time.perf_counter() - start_time) * 1000
 
         # Async import to prevent circular dependency
@@ -111,7 +190,7 @@ class EmbeddingService:
 
         await cache_service.record_latency("embedding", duration_ms)
 
-        return [emb.tolist() for emb in embeddings]
+        return vectors
 
     async def embed_document_chunks(
         self,
@@ -143,7 +222,7 @@ class EmbeddingService:
         )
 
         batch_size = settings.embedding_batch_size
-        model_name = settings.embedding_model
+        model_name = self.resolve_effective_model_name()
         version = "1.0.0"
 
         for i in range(0, total_chunks, batch_size):

@@ -133,8 +133,12 @@ async def _async_process_document(doc_id: uuid.UUID) -> dict[str, Any]:
         await db.commit()
         logger.info(f"Transitioned document {doc_id} to PROCESSING.")
 
-        # 3. Check if file exists on disk
-        if not os.path.exists(doc.storage_path):
+        # 3. Verify physical file exists on disk (skip local check for r2:// URIs)
+        from app.services.storage_service import is_r2_storage_path
+
+        if not is_r2_storage_path(doc.storage_path) and not os.path.exists(
+            doc.storage_path
+        ):
             doc.processing_status = "FAILED"
             await db.commit()
             raise FileNotFoundError(

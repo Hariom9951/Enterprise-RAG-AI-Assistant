@@ -12,7 +12,16 @@ Permissions:
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +57,7 @@ router = APIRouter()
     description="Ingest a PDF, DOCX, or TXT file, validate size/MIME type, calculate checksum, and save.",
 )
 async def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="The document file to ingest."),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
@@ -56,6 +66,7 @@ async def upload_document(
         db=db,
         user_id=current_user.id,
         file=file,
+        background_tasks=background_tasks,
     )
 
 
@@ -283,15 +294,21 @@ async def get_document_chunk_summary(
 )
 async def generate_document_embeddings(
     document_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     # Check ownership
     await document_service.get_document_by_id(db, document_id, current_user.id)
 
-    # Trigger task in background and bind job owner for /jobs polling
-    task = embed_document.delay(str(document_id))
-    await document_service._bind_job_owner(task, current_user.id)
+    if settings.use_celery_worker:
+        # Trigger task in background and bind job owner for /jobs polling
+        task = embed_document.delay(str(document_id))
+        await document_service._bind_job_owner(task, current_user.id)
+    else:
+        background_tasks.add_task(
+            document_service.run_inprocess_document_embedding, document_id
+        )
 
     return {"message": "Embedding generation task scheduled successfully."}
 

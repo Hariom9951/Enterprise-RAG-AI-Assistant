@@ -35,6 +35,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,  # Prefetch 1 task at a time to prevent task pooling imbalances
     task_reject_on_worker_lost=True,  # Reject task if worker dies so it is requeued automatically
     task_track_started=True,  # Expose "STARTED" state updates
+    worker_send_task_events=False,  # Avoid extra Redis event traffic on free-tier brokers
+    worker_enable_remote_control=False,  # Disable Redis pidbox broadcast/control chatter
+    result_expires=3600,  # Keep task results for 1 hour to limit Redis memory usage
 )
 
 # Auto-discover tasks under app.tasks.document_tasks

@@ -1,0 +1,40 @@
+# =============================================================================
+# Enterprise RAG AI Assistant — Render Free-Tier Backend Requirements
+# =============================================================================
+# Lightweight production dependencies for Render (512 MB RAM free tier):
+#   - Excludes torch / sentence-transformers (use EMBEDDING_PROVIDER=gemini)
+#   - Excludes dev/test tools (pytest, ruff, mypy, black, pre-commit)
+#   - Uses FastAPI BackgroundTasks (USE_CELERY_WORKER=false)
+# =============================================================================
+
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+loguru==0.7.3
+httpx==0.28.1
+python-multipart==0.0.20
+starlette==0.41.3
+
+sqlalchemy==2.0.36
+asyncpg==0.30.0
+alembic==1.14.0
+
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.2.1
+email-validator==2.2.0
+
+celery==5.4.0
+redis==5.2.1
+
+PyMuPDF==1.25.5
+python-docx==1.1.2
+charset-normalizer==3.4.1
+langdetect==1.0.9
+tiktoken==0.8.0
+
+pgvector==0.3.2
+langchain-core==1.6.10
+langgraph==1.2.15
+psutil==6.0.0
