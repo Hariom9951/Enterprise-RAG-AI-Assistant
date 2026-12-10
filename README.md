@@ -4,6 +4,9 @@
 
 **An AI-powered knowledge assistant for uploading enterprise documents, running hybrid semantic-keyword retrieval with `pgvector`, and conversing through grounded streaming RAG and tool-calling agents.**
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://enterprise-rag-ai-assistant-tau.vercel.app)
+[![API Docs](https://img.shields.io/badge/API%20Docs-Swagger%20UI-85EA2D?style=for-the-badge&logo=swagger&logoColor=black)](https://nexusai-backend-cq5i.onrender.com/docs)
+
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115.6-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js](https://img.shields.io/badge/Next.js-16.2.10-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
@@ -13,9 +16,27 @@
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-[Overview](#overview) • [Features](#features) • [Architecture](#system-architecture) • [RAG Pipeline](#rag-pipeline) • [API Docs](#api-documentation) • [Local Setup](#local-installation-and-setup) • [Deployment](#deployment)
+[Live Deployment](#live-deployment) • [Overview](#overview) • [Features](#features) • [Architecture](#system-architecture) • [RAG Pipeline](#rag-pipeline) • [API Docs](#api-documentation) • [Local Setup](#local-installation-and-setup) • [Deployment](#deployment)
 
 </div>
+
+---
+
+## Live Deployment
+
+NexusAI is live on **Vercel** (frontend) and **Render** (backend via GHCR):
+
+| Resource | URL / Reference | Notes |
+|---|---|---|
+| **Live Application (Frontend)** | [enterprise-rag-ai-assistant-tau.vercel.app](https://enterprise-rag-ai-assistant-tau.vercel.app) | Hosted on Vercel |
+| **Backend API Base** | [nexusai-backend-cq5i.onrender.com/api/v1/](https://nexusai-backend-cq5i.onrender.com/api/v1/) | FastAPI v1 REST & SSE endpoints |
+| **Swagger API Documentation** | [nexusai-backend-cq5i.onrender.com/docs](https://nexusai-backend-cq5i.onrender.com/docs) | Interactive OpenAPI UI |
+| **Backend Health Check** | [nexusai-backend-cq5i.onrender.com/api/v1/health](https://nexusai-backend-cq5i.onrender.com/api/v1/health) | API, database, and Redis status |
+| **GHCR Docker Image** | [`ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`](https://github.com/Hariom9951/Enterprise-RAG-AI-Assistant/pkgs/container/enterprise-rag-ai-assistant) | Public `linux/amd64` cloud container |
+
+- **Active Cloud Profile:** The live Render + Vercel deployment runs **Profile B (`DEPLOYMENT_PROFILE=cloud`)** using Gemini API embeddings (`gemini-embedding-001`), FastAPI `BackgroundTasks`, and lightweight container dependencies (`Dockerfile.render` + `backend/requirements-render.txt`). The full **Enterprise Edition (`DEPLOYMENT_PROFILE=enterprise`)** with PyTorch, SentenceTransformers (`BAAI/bge-base-en-v1.5`), Celery workers/Beat, LangGraph, and the 6-service Docker Compose stack remains completely preserved for local development and dedicated server deployments.
+- **Cold-Start Notice:** Because the backend runs on **Render Free**, the instance spins down after inactivity and may take ~30–60 seconds to wake on the first request.
+- **Verification Scope:** Automated GitHub Actions checks, offline mocked test suites, and 512 MB / 0.1 CPU container smoke tests verify core builds and workflows, while not every live production feature, third-party quota path, or security property has been independently verified against the deployed endpoints.
 
 ---
 
@@ -231,7 +252,7 @@ erDiagram
 
 ## API Documentation
 
-All API v1 routes are mounted under `API_V1_PREFIX=/api/v1`. When running locally, interactive OpenAPI documentation is available at `http://localhost:8000/docs`, `http://localhost:8000/redoc`, and `http://localhost:8000/openapi.json` (see also [API_DOCUMENTATION.md](./API_DOCUMENTATION.md)).
+All API v1 routes are mounted under `API_V1_PREFIX=/api/v1`. Interactive OpenAPI documentation is available live at [nexusai-backend-cq5i.onrender.com/docs](https://nexusai-backend-cq5i.onrender.com/docs), or locally at `http://localhost:8000/docs`, `http://localhost:8000/redoc`, and `http://localhost:8000/openapi.json` (see also [API_DOCUMENTATION.md](./API_DOCUMENTATION.md)).
 
 <details>
 <summary><strong>Verified API v1 Endpoint Reference</strong></summary>
@@ -537,7 +558,7 @@ docker compose down -v
 
 ## Deployment
 
-> **Status:** Both Enterprise and Lightweight Cloud profiles are **configured and offline-tested in the repository; live cloud endpoints are not yet provisioned**. See [DEPLOYMENT.md](./DEPLOYMENT.md) for the complete manual step-by-step runbook.
+> **Status:** The **Lightweight Cloud Edition (`DEPLOYMENT_PROFILE=cloud`)** is live on **Vercel** and **Render** (via GHCR `ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`), while the full **Enterprise Edition (`DEPLOYMENT_PROFILE=enterprise`)** with PyTorch, SentenceTransformers (`BAAI/bge-base-en-v1.5`), Celery, and Docker Compose remains preserved for local development and dedicated hosting. Note that Render Free services may experience cold-start delays (~30–60s) after inactivity. See [DEPLOYMENT.md](./DEPLOYMENT.md) for the complete deployment runbook.
 
 ### Lightweight Docker & GHCR Image Build
 
@@ -559,20 +580,20 @@ GitHub Actions workflow [publish-render-image.yml](./.github/workflows/publish-r
 ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest
 ```
 
-### Target Free-Tier Cloud Architecture
+### Live Free-Tier Cloud Architecture
 
-| Component | Target Platform | Verified Configuration Notes |
+| Component | Platform | Configuration Notes |
 |---|---|---|
-| **Frontend** | **Vercel** (Hobby) | Root directory `frontend/`; set `NEXT_PUBLIC_API_URL=https://<render-service>.onrender.com/api/v1`. [api.ts](./frontend/src/lib/api.ts) normalizes trailing slashes and avoids `/api/v1` duplication. |
-| **Backend API** | **Render** (Free Web Service) | Existing Image `ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`, Health Check `/api/v1/health`. Runs pre-start checks + `alembic upgrade head` ([startup.py](./backend/app/db/startup.py)) before single-worker Uvicorn on dynamic `$PORT`. |
+| **Frontend** | **Vercel** ([Live App](https://enterprise-rag-ai-assistant-tau.vercel.app)) | Root directory `frontend/`; configured with `NEXT_PUBLIC_API_URL=https://nexusai-backend-cq5i.onrender.com/api/v1`. [api.ts](./frontend/src/lib/api.ts) normalizes trailing slashes and avoids `/api/v1` duplication. |
+| **Backend API** | **Render** ([API](https://nexusai-backend-cq5i.onrender.com/api/v1/) · [Docs](https://nexusai-backend-cq5i.onrender.com/docs) · [Health](https://nexusai-backend-cq5i.onrender.com/api/v1/health)) | Existing Image `ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`, Health Check `/api/v1/health`. Runs pre-start checks + `alembic upgrade head` ([startup.py](./backend/app/db/startup.py)) before single-worker Uvicorn on dynamic `$PORT`. Render Free spins down after inactivity (cold starts expected). |
 | **Database** | **Neon** (Free Postgres + `pgvector`) | [url_utils.py](./backend/app/db/url_utils.py) normalizes Neon `sslmode`/`channel_binding` for `asyncpg`. Supports optional `MIGRATION_DATABASE_URL` for direct non-pooled migrations. |
 | **Redis** | **Upstash Redis** (Free TLS TCP) | Configure `REDIS_URL` with the `rediss://...` TLS TCP URL (not the REST URL), as `redis.asyncio` and `OAuthStateService` Lua `GETDEL` require Redis TCP commands. |
 | **Object Storage** | **Cloudflare R2** | Set `STORAGE_BACKEND=r2` + R2 credentials (`backend/.env.render.example`) for persistent binaries, or start with `STORAGE_BACKEND=local` for ephemeral initial smoke tests. |
 | **LLM & Embeddings** | **Google Gemini & Groq** | `EMBEDDING_PROVIDER=gemini` (`gemini-embedding-001`) + Gemini/Groq chat APIs. |
 
-**Production OAuth Redirect URIs to configure once deployed:**
-- GitHub OAuth App: `https://<your-backend-domain>/api/v1/oauth/github/callback`
-- Google Cloud Console (Drive): `https://<your-backend-domain>/api/v1/oauth/google_drive/callback`
+**Production OAuth Redirect URIs:**
+- GitHub OAuth App: `https://nexusai-backend-cq5i.onrender.com/api/v1/oauth/github/callback`
+- Google Cloud Console (Drive): `https://nexusai-backend-cq5i.onrender.com/api/v1/oauth/google_drive/callback`
 
 ---
 
@@ -602,11 +623,12 @@ Security controls verified directly in source modules:
 
 ## Verification, Measurements & Troubleshooting
 
-### Verified Offline Measurements (Local Environment)
+### Verified CI, Container & Offline Measurements
+- **GHCR Cloud Image (`Dockerfile.render`):** `118 MB` compressed (`119 MB` uncompressed); validated in GitHub Actions ([publish-render-image.yml](./.github/workflows/publish-render-image.yml)) under `--memory=512m --memory-swap=512m --cpus=0.1` against disposable `pgvector` + Redis containers (`134.9 MiB` idle, `135.1 MiB` post-request, `OOMKilled=false`).
 - **Cloud Profile Import Footprint (`DEPLOYMENT_PROFILE=cloud`):** `145.4 MB` RSS in local Python 3.12 (`torch=False`, `sentence_transformers=False`, `fastembed=False`), confirming heavy ML frameworks remain unimported during startup.
-- **Static & Security Checks:** `pip check` (`0` broken dependencies), `ruff check` (`0` errors), `mypy app` (`0` issues across 128 source files), and `bandit -r app/ -ll -ii` (`0` medium/high issues across 25,021 lines).
-- **Offline Test Suites:** Backend `pytest` passed `174` tests across 13 suites (`test_dual_deployment_profiles.py`, `test_cloud_deployment_adaptations.py`, `test_production_readiness.py`, `test_security_hardening.py`, `test_reliability.py`, `test_health.py`, `test_auth.py`, `test_documents.py`, `test_tasks.py`, `test_embeddings.py`, `test_retrieval.py`, `test_rag.py`, `test_chat.py`); Frontend `npm test`, `tsc --noEmit`, `eslint`, and `next build` passed `56/56` tests and built all 15 routes.
-- **Not Executed Locally:** Docker Desktop Linux engine (`dockerDesktopLinuxEngine`) was unavailable in the local Windows session, so `Dockerfile.render` / `Dockerfile.onnx` container image sizes and live `--memory=512m` runtime measurements await execution in GitHub Actions ([publish-render-image.yml](./.github/workflows/publish-render-image.yml)). Live Neon, Upstash, R2, Render, and Vercel deployments are not yet provisioned.
+- **Static & Security Checks:** `pip check` (`0` broken dependencies), `ruff check` (`0` errors), `mypy app` (`0` issues across 128 source files), and `bandit -r app/ -ll -ii` (`0` medium/high issues across 25,046 lines).
+- **CI & Offline Test Suites:** GitHub Actions `Enterprise RAG CI/CD Pipeline` ([ci.yml](./.github/workflows/ci.yml)) passes backend lint/types/security/`pytest -n auto`, frontend lint/build, and enterprise container build/vulnerability scan; local isolated runs pass `654` backend tests (`3` `TEST_POSTGRES_URL`-gated pgvector tests skipped) and `56/56` frontend unit tests + Next.js production build across all 15 routes.
+- **Verification Scope:** Automated CI and container smoke tests do not constitute an independent audit of every live production feature, third-party integration, or security property on the deployed Render/Vercel endpoints.
 
 ### Common Troubleshooting
 - **Cold-start delay / HTTP 502–503 from Render or Neon:** Render Free spins down after 15 minutes idle and Neon scales to zero after 5 minutes; retry after ~30–60s (`startup.py` automatically retries DB checks cleanly).
@@ -626,9 +648,10 @@ Security controls verified directly in source modules:
 - GitHub & Google Drive OAuth 2.0 integrations with AES-256-GCM vault encryption
 - Persistent User Memory CRUD + semantic/keyword retrieval
 - Dual storage/embedding/background-task adapters (`local`/`r2`, `local`/`gemini`, Celery/`BackgroundTasks`)
+- Lightweight cloud deployment on Vercel & Render backed by GHCR (`ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`)
 
 ### In Progress
-- Cloud deployment provisioning and live end-to-end validation across Vercel, Render, Neon, Upstash, and Cloudflare R2
+- End-to-end live verification of every feature, OAuth callback, and quota path across the deployed Render/Vercel endpoints
 - Capturing UI screenshots/walkthrough assets for documentation
 
 ### Planned
