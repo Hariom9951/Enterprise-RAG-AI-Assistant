@@ -49,7 +49,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-render.txt
-          pip install pytest==8.3.4 pytest-asyncio==0.24.0 anyio==4.7.0 aiosqlite==0.20.0
+          pip install -c requirements-render.txt pytest==8.3.4 pytest-asyncio==0.24.0 aiosqlite==0.20.0
 
       - name: Verify dependency consistency and absence of PyTorch
         run: |
@@ -137,6 +137,7 @@ jobs:
             test ! -d /app/tests
             test ! -d /app/frontend
             test ! -d /app/storage_smoke_test
+            pip check
             python -c "import importlib.util; assert importlib.util.find_spec(\"torch\") is None; assert importlib.util.find_spec(\"sentence_transformers\") is None; print(\"IMAGE_CONTENTS_VERIFIED\")"
           '
 
