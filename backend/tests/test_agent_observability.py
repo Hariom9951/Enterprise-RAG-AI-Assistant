@@ -514,14 +514,20 @@ class TestRunnerInstrumentation:
         service = AgentService(registry=registry)
 
         user_id = uuid.uuid4()
+        mock_llm = AsyncMock()
+        mock_llm.generate_response.return_value = (
+            '[{"tool_id": "semantic_search", "parameters": {"query": "Failing search"}}]',
+            {"prompt_tokens": 5, "completion_tokens": 5},
+        )
 
-        with patch.object(service, "_persist_run", new_callable=AsyncMock):
-            with patch("app.config.settings.settings.enable_langgraph", False):
-                await service.run(
-                    db=mock_db,
-                    question="Failing search",
-                    user_id=user_id,
-                )
+        with patch("app.agents.agent_service.get_llm_provider", return_value=mock_llm):
+            with patch.object(service, "_persist_run", new_callable=AsyncMock):
+                with patch("app.config.settings.settings.enable_langgraph", False):
+                    await service.run(
+                        db=mock_db,
+                        question="Failing search",
+                        user_id=user_id,
+                    )
 
         snap = agent_metrics.get_snapshot()
         assert snap["tool_calls_total"].get("semantic_search:failure", 0) >= 1

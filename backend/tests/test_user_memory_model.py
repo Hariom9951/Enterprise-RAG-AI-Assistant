@@ -320,7 +320,7 @@ async def test_invalid_confidence_score_rejected(db_session: AsyncSession) -> No
 def test_alembic_migration_graph_continuity() -> None:
     """Verify that Alembic migration history is single-headed and properly ordered."""
     import ast
-    import subprocess
+    import os
     from pathlib import Path
 
     backend_dir = Path(__file__).resolve().parent.parent
@@ -345,20 +345,32 @@ def test_alembic_migration_graph_continuity() -> None:
     assert variables.get("revision") == "e7f8a9b0c1d2"
     assert variables.get("down_revision") == "d4e5f6a7b8c9"
 
-    # 2. Run alembic CLI in subprocess to guarantee full migration graph integrity
-    alembic_exe = Path(sys.prefix) / "Scripts" / "alembic.exe"
-    cmd = (
-        [str(alembic_exe), "heads"]
-        if alembic_exe.exists()
-        else [sys.executable, "-m", "alembic", "heads"]
-    )
-    res = subprocess.run(
-        cmd,
-        cwd=str(backend_dir),
-        capture_output=True,
-        text=True,
-    )
-    assert res.returncode == 0, f"alembic heads failed: {res.stderr}"
-    lines = [line.strip() for line in res.stdout.strip().splitlines() if line.strip()]
-    assert len(lines) == 1, f"Expected exactly 1 migration head, got: {lines}"
-    assert "e7f8a9b0c1d2" in lines[0]
+    # 2. Load installed Alembic Config & ScriptDirectory cleanly without local ./alembic shadowing
+    saved_path = list(sys.path)
+    backend_norm = str(backend_dir.resolve()).lower()
+    cwd_norm = os.path.abspath(os.getcwd()).lower()
+    sys.path = [
+        p
+        for p in saved_path
+        if p and os.path.abspath(p).lower() not in (backend_norm, cwd_norm)
+    ]
+    existing_alembic = sys.modules.get("alembic")
+    if existing_alembic is not None and not hasattr(existing_alembic, "script"):
+        sys.modules.pop("alembic", None)
+    try:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+    finally:
+        sys.path = saved_path
+
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    script = ScriptDirectory.from_config(cfg)
+
+    heads = script.get_heads()
+    assert heads == ["e7f8a9b0c1d2"], f"Expected single head e7f8a9b0c1d2, got: {heads}"
+
+    revisions = list(script.walk_revisions())
+    assert len(revisions) >= 13
+    assert revisions[0].revision == "e7f8a9b0c1d2"
+    assert revisions[-1].down_revision is None

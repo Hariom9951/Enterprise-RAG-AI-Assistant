@@ -906,8 +906,26 @@ class TestGitHubAgentRouting:
         mock_semantic = AsyncMock(
             side_effect=AssertionError("semantic_search must not substitute")
         )
+        mock_llm = AsyncMock()
+        mock_llm.generate_response = AsyncMock(
+            side_effect=[
+                (
+                    '[{"tool_id": "semantic_search", "parameters": {"query": "repos"}}]',
+                    {},
+                ),
+                AssertionError(
+                    "Final LLM must not synthesize answer on token retrieval/decryption failure"
+                ),
+            ]
+        )
 
         with ExitStack() as stack:
+            stack.enter_context(
+                patch(
+                    "app.agents.agent_service.get_llm_provider",
+                    return_value=mock_llm,
+                )
+            )
             stack.enter_context(
                 patch(
                     "app.agents.tools.personal_app_base._vault_service.get_decrypted_credentials",
@@ -967,9 +985,27 @@ class TestGitHubAgentRouting:
         mock_semantic = AsyncMock(
             side_effect=AssertionError("semantic_search must not substitute")
         )
+        mock_llm = AsyncMock()
+        mock_llm.generate_response = AsyncMock(
+            side_effect=[
+                (
+                    '[{"tool_id": "semantic_search", "parameters": {"query": "repos"}}]',
+                    {},
+                ),
+                AssertionError(
+                    "Final LLM must not synthesize answer on GitHub API failure"
+                ),
+            ]
+        )
 
         with ExitStack() as stack:
             stack.enter_context(_patch_github_http_client(transport))
+            stack.enter_context(
+                patch(
+                    "app.agents.agent_service.get_llm_provider",
+                    return_value=mock_llm,
+                )
+            )
             stack.enter_context(
                 patch(
                     "app.agents.tools.semantic_search.RetrievalService.search_semantic",
