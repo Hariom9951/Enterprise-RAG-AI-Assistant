@@ -285,14 +285,14 @@ The backend exposes automated endpoints for container orchestration, load balanc
 | Endpoint | Method | Purpose | Expected Status |
 |---|---|---|---|
 | `/api/v1/health` | `GET` | Overall system health (checks DB, Redis, App state) | `200 OK`, `{"status": "healthy"}` |
-| `/api/v1/health/live` | `GET` | Kubernetes liveness probe (checks process responsiveness) | `200 OK`, `{"status": "live"}` |
-| `/api/v1/health/ready` | `GET` | Kubernetes readiness probe (checks DB pool & model readiness) | `200 OK`, `{"status": "ready"}` |
-| `/api/v1/health/metrics` | `GET` | Prometheus-compatible metrics endpoint | `200 OK`, text/plain metrics |
+| `/api/v1/live` | `GET` | Liveness probe (checks process responsiveness) | `200 OK`, `{"status": "live"}` |
+| `/api/v1/ready` | `GET` | Readiness probe (checks DB & Redis connectivity) | `200 OK`, `{"status": "ready"}` |
+| `/api/v1/metrics` | `GET` | Prometheus-compatible metrics endpoint | `200 OK`, text/plain metrics |
 
 ### Health Probe Verification:
 ```bash
 curl -f http://localhost:8000/api/v1/health
-curl -f http://localhost:8000/api/v1/health/ready
+curl -f http://localhost:8000/api/v1/ready
 ```
 
 ---
@@ -342,3 +342,83 @@ curl -f http://localhost:8000/api/v1/health/ready
 ### Issue: Next.js Frontend Cannot Connect to Backend
 - **Check**: Verify `NEXT_PUBLIC_API_URL` baked into client bundles matches the public reverse proxy URL (e.g. `https://rag.yourcompany.com/api/v1`).
 - **Check**: Verify browser console does not show CORS rejection errors.
+
+---
+
+## 12. Profile B — Free Cloud Deployment Guide (GHCR + Render + Vercel + Neon + Upstash + R2)
+
+Profile B deploys the lightweight cloud build (`DEPLOYMENT_PROFILE=cloud`, `EMBEDDING_PROVIDER=gemini`, `USE_CELERY_WORKER=false`) from the same repository using `Dockerfile.render` and `backend/requirements-render.txt`.
+
+> **Automation vs. Manual Steps:** Building, smoke-testing, and publishing `Dockerfile.render` to GHCR are automated in `.github/workflows/publish-render-image.yml`. Provisioning cloud accounts, setting dashboard secrets, toggling GHCR package visibility, and registering OAuth callbacks require your manual authorization.
+
+### Step 1 — GitHub & GHCR Image Publication
+1. Commit and push all verified changes to `main`.
+2. Open **GitHub Repository -> Actions -> `Publish Render Image to GHCR`**.
+3. Wait for both `Verify Lightweight Cloud Backend` and `Build and Publish GHCR Image` to turn green (or trigger via `Run workflow`).
+4. Open your GitHub profile/repo **Packages** -> select `enterprise-rag-ai-assistant` -> **Package settings**:
+   - Confirm zero secrets or `.env` files were included (`Dockerfile.render.dockerignore` excludes `.env*`).
+   - Change package visibility to **Public** so Render Free can pull the image without extra registry tokens (or configure Render registry credentials if keeping Private).
+5. Copy the exact image URL:
+   ```text
+   ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest
+   ```
+
+### Step 2 — Neon PostgreSQL (`pgvector`)
+1. Open your existing **Neon** project in [console.neon.tech](https://console.neon.tech) (no need to create a duplicate project).
+2. Open the **SQL Editor** and ensure `pgvector` is enabled:
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   ```
+3. Copy your **Pooled Connection String** (`-pooler`) for `DATABASE_URL` and (optionally) your **Direct Connection String** for `MIGRATION_DATABASE_URL`, keeping `?sslmode=require`.
+4. Migrations run automatically on container startup via `python -m app.db.startup` (`alembic upgrade head`), or can be run manually once before boot:
+   ```bash
+   cd backend
+   DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require" alembic upgrade head
+   ```
+
+### Step 3 — Upstash Redis (`rediss://` TLS TCP)
+1. Open your existing **Upstash** Redis database (`nexusai-redis`).
+2. Copy the **`rediss://`** TLS TCP connection string (e.g., `rediss://default:<password>@<host>.upstash.io:6379`) — **do not** use the `https://` REST URL, because `redis.asyncio` and `OAuthStateService` Lua scripts require Redis TCP protocol.
+3. Keep `USE_CELERY_WORKER=false` so Celery does not poll Upstash and consume the `500,000 commands/month` free cap.
+
+### Step 4 — Cloudflare R2 (Optional Persistent Storage)
+- For initial ephemeral smoke tests, keep `STORAGE_BACKEND=local` (`STORAGE_DIR=/app/storage`). *(Uploaded raw binaries reset on Render restart, while extracted text, chunks, and vectors remain in Neon PostgreSQL.)*
+- For persistent raw files across restarts:
+  1. Open **Cloudflare Dashboard -> R2 Object Storage** (requires a payment method on file even within the `10 GB/month` free tier).
+  2. Create bucket (e.g., `nexusai-documents`) -> **Manage R2 API Tokens -> Create API token** (`Object Read & Write`).
+  3. Set `STORAGE_BACKEND=r2`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` on Render.
+
+### Step 5 — Render Web Service (Existing GHCR Image)
+1. In **Render Dashboard**, select **New + -> Web Service -> Existing Image**.
+2. Enter Image URL: `ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`.
+3. Select **Instance Type: Free** (`512 MB RAM`, `0.1 CPU`).
+4. Set **Health Check Path:** `/api/v1/health`.
+5. Add all environment variables from `backend/.env.render.example` (`DEPLOYMENT_PROFILE=cloud`, `ENVIRONMENT=production`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `ENCRYPTION_MASTER_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, and temporarily `ALLOWED_ORIGINS=http://localhost:3000` until Vercel deploys).
+6. Click **Deploy Web Service**, inspect **Logs** for `[Startup] Alembic migrations completed successfully` and `[OK] Application startup complete`, and verify:
+   ```bash
+   curl -f https://<your-render-service>.onrender.com/api/v1/health
+   curl -f https://<your-render-service>.onrender.com/api/v1/ready
+   ```
+
+### Step 6 — Vercel Frontend
+1. In **Vercel Dashboard**, click **Add New... -> Project** and import `Hariom9951/Enterprise-RAG-AI-Assistant`.
+2. Set **Root Directory** to `frontend` and **Framework Preset** to `Next.js`.
+3. Add Environment Variable:
+   - `NEXT_PUBLIC_API_URL=https://<your-render-service>.onrender.com/api/v1`
+4. Deploy and copy your live Vercel URL (`https://<your-vercel-app>.vercel.app`).
+5. Return to **Render -> Environment** and update:
+   - `ALLOWED_ORIGINS=https://<your-vercel-app>.vercel.app`
+   - `FRONTEND_URL=https://<your-vercel-app>.vercel.app`
+   - `OAUTH_REDIRECT_BASE_URL=https://<your-render-service>.onrender.com`
+   Save and trigger a Render manual redeploy so CORS + OAuth use the live HTTPS origins.
+
+### Step 7 — OAuth Callbacks & Final Live Checks
+1. **GitHub OAuth App -> Developer Settings -> Authorization callback URL:**
+   ```text
+   https://<your-render-service>.onrender.com/api/v1/oauth/github/callback
+   ```
+2. **Google Cloud Console -> Credentials -> OAuth 2.0 Client -> Authorized redirect URIs:**
+   ```text
+   https://<your-render-service>.onrender.com/api/v1/oauth/google_drive/callback
+   ```
+3. Verify login, document upload (`status -> COMPLETED`), RAG citations, Gemini/Groq streaming chat, Agent Workspace, GitHub/Google Drive OAuth, and Memory CRUD end-to-end.

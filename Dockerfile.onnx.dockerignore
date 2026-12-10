@@ -1,0 +1,17 @@
+# Build context exclusions for Dockerfile.onnx
+*
+!backend/
+backend/*
+!backend/requirements-render.txt
+!backend/requirements-onnx.txt
+!backend/app/
+!backend/alembic/
+!backend/alembic.ini
+
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+backend/alembic/__pycache__/

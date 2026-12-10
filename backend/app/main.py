@@ -19,6 +19,7 @@ Usage:
     uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
 """
 
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -60,9 +61,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
 
     # Log active configuration for observability (no secrets)
+    from app.services.embedding_service import EmbeddingService
+
+    bg_mode = "celery" if settings.use_celery_worker else "fastapi_background_tasks"
     logger.info(
-        f"[CONFIG] Port={settings.port} | Environment={settings.environment} "
-        f"| LogFormat={settings.log_format} | Workers={settings.workers}"
+        f"[CONFIG] Profile={settings.deployment_profile} | Port={settings.port} | "
+        f"Environment={settings.environment} | LogFormat={settings.log_format} | "
+        f"Workers={settings.workers} | Storage={settings.storage_backend} | "
+        f"BackgroundMode={bg_mode} | "
+        f"EmbeddingProvider={EmbeddingService.resolve_effective_provider()} | "
+        f"EmbeddingModel={EmbeddingService.resolve_effective_model_name()}"
     )
 
     if settings.is_gemini_configured():
@@ -127,6 +135,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         path = os.path.join(settings.storage_dir, folder)
         os.makedirs(path, exist_ok=True)
     logger.info("[OK] Document storage directories verified.")
+
+    if not settings.use_celery_worker and "pytest" not in sys.modules:
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.services.document_service import recover_interrupted_documents
+
+            async with AsyncSessionLocal() as recovery_db:
+                await recover_interrupted_documents(recovery_db)
+        except Exception as rec_exc:
+            logger.warning(
+                f"[Startup] Skipped interrupted-task recovery check: {rec_exc}"
+            )
 
     # Phase 3: Initialise Redis connection pool here.
     # Phase 4: Warm up vector store / LLM client here.

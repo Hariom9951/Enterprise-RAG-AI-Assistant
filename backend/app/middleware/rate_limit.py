@@ -108,8 +108,21 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app: ASGIApp) -> None:
         super().__init__(app)
-        # Setup lazy redis client
+        # Setup lazy redis client and bounded per-process fallback counters
         self._redis: Redis | None = None
+        self._fallback_counters: dict[str, int] = {}
+
+    def _increment_fallback_counter(self, key: str, current_minute: int) -> int:
+        """Per-process bounded fallback counter used only if Redis is unavailable."""
+        # Evict stale minute buckets to keep memory strictly bounded
+        suffix = f":{current_minute}"
+        if len(self._fallback_counters) > 2048:
+            self._fallback_counters = {
+                k: v for k, v in self._fallback_counters.items() if k.endswith(suffix)
+            }
+        count = self._fallback_counters.get(key, 0) + 1
+        self._fallback_counters[key] = count
+        return count
 
     def _get_redis(self) -> Redis:
         import asyncio
@@ -126,7 +139,12 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
         if self._redis is None or (
             current_loop and pool_loop and pool_loop is not current_loop
         ):
-            self._redis = Redis.from_url(settings.redis_url, decode_responses=True)
+            self._redis = Redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
+            )
         assert self._redis is not None
         return self._redis
 
@@ -153,40 +171,40 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
             else settings.rate_limit_requests_per_minute
         )
 
+        current_minute = int(time.time() / 60)
+        key = f"rate_limit:{bucket}:{client_ip}:{current_minute}"
+
         try:
             r = self._get_redis()
-            current_minute = int(time.time() / 60)
-            key = f"rate_limit:{bucket}:{client_ip}:{current_minute}"
-
             requests_count = await r.incr(key)
             if requests_count == 1:
                 # Expire key after 60 seconds
                 await r.expire(key, 60)
-
-            if requests_count > limit:
-                logger.warning(
-                    f"[RateLimit] Rate limit exceeded for IP {client_ip}",
-                    extra={
-                        "client_ip": client_ip,
-                        "requests": requests_count,
-                        "limit": limit,
-                    },
-                )
-                return JSONResponse(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    content={
-                        "error": {
-                            "code": "RATE_LIMIT_EXCEEDED",
-                            "message": "Too many requests. Please try again later.",
-                            "detail": {"requests_made": requests_count, "limit": limit},
-                        }
-                    },
-                )
-
         except Exception as exc:
-            # Fail open - do not block clients if Redis broker is temporarily down
+            # Keep security rate-limiting enforced in-memory if Redis is temporarily down
             logger.warning(
-                f"[RateLimit] Redis rate limiter error (failing open): {exc}"
+                f"[RateLimit] Redis rate limiter error (using in-memory fallback): {exc}"
+            )
+            requests_count = self._increment_fallback_counter(key, current_minute)
+
+        if requests_count > limit:
+            logger.warning(
+                f"[RateLimit] Rate limit exceeded for IP {client_ip}",
+                extra={
+                    "client_ip": client_ip,
+                    "requests": requests_count,
+                    "limit": limit,
+                },
+            )
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={
+                    "error": {
+                        "code": "RATE_LIMIT_EXCEEDED",
+                        "message": "Too many requests. Please try again later.",
+                        "detail": {"requests_made": requests_count, "limit": limit},
+                    }
+                },
             )
 
         return await call_next(request)

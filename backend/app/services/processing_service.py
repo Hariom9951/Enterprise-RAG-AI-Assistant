@@ -16,6 +16,7 @@ This service is designed to be called from the Celery worker thread via
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 
@@ -73,8 +74,8 @@ async def process_document_file(
             f"with {type(processor).__name__}."
         )
 
-        # ── 4. Extract ────────────────────────────────────────────────────────
-        extraction = processor.extract(file_path)
+        # ── 4. Extract in worker thread so sync PDF/DOCX parsing never blocks ASGI ─
+        extraction = await asyncio.to_thread(processor.extract, file_path)
     finally:
         if cleanup_temp and file_path.exists():
             try:

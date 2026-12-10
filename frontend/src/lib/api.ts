@@ -13,7 +13,18 @@ import {
   setTokens,
 } from "@/lib/auth";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+export function normalizeApiBase(rawUrl?: string | null): string {
+  const cleaned = (rawUrl || "").trim().replace(/\/+$/, "");
+  if (!cleaned) {
+    return "http://localhost:8000/api/v1";
+  }
+  if (/\/api\/v\d+$/i.test(cleaned)) {
+    return cleaned;
+  }
+  return `${cleaned}/api/v1`;
+}
+
+export const API_BASE = normalizeApiBase(process.env.NEXT_PUBLIC_API_URL);
 export const API_ORIGIN = API_BASE.replace(/\/api\/v\d+\/?$/, "");
 
 export function getBackendHostLabel(): string {
@@ -245,20 +256,52 @@ async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const response = await authorizedFetch(path, options, true);
+  let response: Response;
+  try {
+    response = await authorizedFetch(path, options, true);
+  } catch {
+    throw {
+      error: {
+        code: "BACKEND_UNREACHABLE",
+        message:
+          "Cannot reach backend API. If deployed on a free instance, it may be waking up from sleep—please retry in a few seconds.",
+        detail: null,
+      },
+    } as ApiError;
+  }
 
   // Handle empty or 204 No Content responses gracefully
   if (response.status === 204) {
     return {} as T;
   }
 
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw data as ApiError;
+  const rawText = await response.text();
+  let data: unknown = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
   }
 
-  return data as T;
+  if (!response.ok) {
+    if (data && typeof data === "object") {
+      throw data as ApiError;
+    }
+    const isWarmup = response.status === 502 || response.status === 503 || response.status === 504;
+    throw {
+      error: {
+        code: isWarmup ? "SERVICE_STARTING" : `HTTP_${response.status}`,
+        message: isWarmup
+          ? `Backend service is waking up or temporarily unavailable (HTTP ${response.status}). Please retry shortly.`
+          : `Request failed with HTTP ${response.status}.`,
+        detail: null,
+      },
+    } as ApiError;
+  }
+
+  return (data ?? {}) as T;
 }
 
 // =============================================================================

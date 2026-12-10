@@ -41,9 +41,13 @@ async def check_redis_conn() -> bool:
     if "pytest" in sys.modules:
         return True
     try:
-        r = Redis.from_url(settings.redis_url)
+        r = Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=2.0,
+            socket_timeout=2.0,
+        )
         await r.ping()
-        await r.close()
+        await r.aclose()
         return True
     except Exception:
         return False
@@ -133,9 +137,13 @@ async def metrics_endpoint() -> Response:
     queue_length = 0
     if settings.enable_redis_caching and "pytest" not in sys.modules:
         try:
-            r = Redis.from_url(settings.redis_url)
+            r = Redis.from_url(
+                settings.redis_url,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
+            )
             queue_length = await r.llen("celery")
-            await r.close()
+            await r.aclose()
         except Exception:
             pass
 

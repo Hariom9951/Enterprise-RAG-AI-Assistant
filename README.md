@@ -77,7 +77,7 @@ flowchart LR
     API -->|"Upload & Extract"| Storage["Storage Service<br/>Local Disk or Cloudflare R2"]
     API -->|"Async Dispatch"| Tasks["Celery Worker or<br/>FastAPI BackgroundTasks"]
     Tasks -->|"Extract + Chunk"| Proc["PyMuPDF / python-docx /<br/>tiktoken"]
-    Proc -->|"768-dim Vectors"| Emb["Embedding Service<br/>Local BGE or Gemini API"]
+    Proc -->|"768-dim Vectors"| Emb["Embedding Service<br/>PyTorch / ONNX / Gemini"]
 
     Tasks -->|"Read / Write"| PG[("PostgreSQL + pgvector<br/>HNSW Cosine Index")]
     API -->|"Hybrid Search / CRUD / Auth"| PG
@@ -87,6 +87,29 @@ flowchart LR
     API -->|"Chat / RAG / Agent"| LLM["Gemini API & Groq API"]
     API -->|"OAuth & Tool Search"| Apps["GitHub & Google Drive APIs"]
 ```
+
+## Dual Deployment Architecture
+
+NexusAI supports **two runtime profiles from a single shared codebase** via `DEPLOYMENT_PROFILE`:
+
+```mermaid
+flowchart TB
+    Repo["Single Repository (app/ + frontend/)"] --> ProfileA["Profile A: Enterprise Edition<br/>DEPLOYMENT_PROFILE=enterprise"]
+    Repo --> ProfileB["Profile B: Lightweight Cloud Edition<br/>DEPLOYMENT_PROFILE=cloud"]
+
+    ProfileA --> EntStack["requirements.txt + Docker Compose<br/>PyTorch + SentenceTransformers (BGE)<br/>Celery Worker + Beat + Local Redis/PG"]
+    ProfileB --> CloudStack["Dockerfile.render + requirements-render.txt<br/>GHCR -> Render Free (512 MB RAM)<br/>Gemini API Embeddings + BackgroundTasks<br/>Vercel + Neon + Upstash + R2 (Optional)"]
+```
+
+| Dimension | Profile A — Full Enterprise Edition | Profile B — Lightweight Cloud Edition |
+|---|---|---|
+| `DEPLOYMENT_PROFILE` | `enterprise` (default) | `cloud` |
+| **Embedding Provider** | `pytorch` (`BAAI/bge-base-en-v1.5`) or `onnx` | `gemini` (`gemini-embedding-001`, 768 dims) |
+| **Dependency File** | `backend/requirements.txt` (or `requirements-onnx.txt`) | `backend/requirements-render.txt` (no PyTorch/CUDA/dev tools) |
+| **Background Execution** | `USE_CELERY_WORKER=true` (Celery + Redis) | `USE_CELERY_WORKER=false` (FastAPI `BackgroundTasks`, concurrency capped at `1`) |
+| **Upload & Context Defaults** | `MAX_UPLOAD_SIZE_MB=50`, `EMBEDDING_BATCH_SIZE=32`, `RAG_MAX_CONTEXT_TOKENS=4000` | `MAX_UPLOAD_SIZE_MB=10`, `EMBEDDING_BATCH_SIZE=8`, `RAG_MAX_CONTEXT_TOKENS=3000` |
+| **DB Pool Defaults** | `pool_size=10`, `max_overflow=20` | `pool_size=3`, `max_overflow=2` |
+| **Target Hosting** | Local dev, GPU/CPU servers, Docker Compose | Vercel (Frontend) + GHCR + Render Free (Backend) + Neon + Upstash + R2 |
 
 ### Primary Data Flow
 
@@ -126,10 +149,12 @@ flowchart LR
 - **Extraction:** `ProcessorFactory` dispatches PDF/DOCX/TXT extraction (`PyMuPDF`, `python-docx`, `charset-normalizer`) and detects ISO 639-1 language (`langdetect`), persisting results in `processed_documents`.
 - **Chunking:** Semantic token-bounded splitting using `tiktoken` (`TOKENIZER_NAME=cl100k_base`) with `DEFAULT_CHUNK_SIZE=500`, `DEFAULT_CHUNK_OVERLAP=50`, and `MAX_CHUNK_SIZE=1000`.
 
-### 3. Embeddings & Storage
-- **Dual-mode providers (`EMBEDDING_PROVIDER`):**
-  - `local` *(default)*: Lazy-loads `BAAI/bge-base-en-v1.5` (`SentenceTransformer`, `EMBEDDING_BATCH_SIZE=32`).
-  - `gemini`: Calls `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents` with `outputDimensionality=768` and L2-normalization (no PyTorch dependency).
+### 3. Multi-Provider Embeddings & Space Isolation
+- **Three providers (`EMBEDDING_PROVIDER`):**
+  - `pytorch` *(alias `local`, enterprise default)*: Lazy-loads `BAAI/bge-base-en-v1.5` (`SentenceTransformer`, `EMBEDDING_BATCH_SIZE=32`).
+  - `onnx` *(optional lightweight local)*: Lazy-loads quantized ONNX `BAAI/bge-base-en-v1.5` via `fastembed` (`CPUExecutionProvider`, `EMBEDDING_ONNX_THREADS=1`, serialized inference).
+  - `gemini` *(cloud default)*: Async HTTP calls to `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents` with `outputDimensionality=768`, bounded retries, and L2-normalization (no PyTorch dependency).
+- **Space Isolation & Safe Re-Indexing:** Retrieval filters by `Chunk.embedding_model == active_model` so vectors from incompatible embedding models are never mixed. Use `GET /api/v1/documents/embedding-compatibility` and `POST /api/v1/documents/reindex` when switching providers.
 - **Persistence:** 768-dimensional vectors (`VECTOR_DIMENSION=768`) are written to `chunks.embedding` (`pgvector.sqlalchemy.Vector(768)`) indexed with HNSW cosine similarity (`ix_chunks_embedding`). *(Note: SQLite tests fall back to in-Python cosine similarity.)*
 
 ### 4. Retrieval & Reranking
@@ -150,9 +175,10 @@ flowchart LR
 
 | Purpose | Provider | Verified Models / Configuration |
 |---|---|---|
-| **Primary / Default LLM** | Google Gemini | `LLM_PROVIDER=gemini`, `GEMINI_MODEL` (`gemini-3.5-flash` default in `settings.py`; `gemini-2.0-flash` example in `.env.example`) |
+| **Primary / Default LLM** | Google Gemini | `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash` (supports `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-flash`, `gemini-2.5-pro`) |
 | **Secondary LLM** | Groq Cloud | `LLM_PROVIDER=groq`, `GROQ_MODEL=llama-3.3-70b-versatile` (also supports `llama-3.1-8b-instant`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`) |
-| **Local Embeddings** | Hugging Face / PyTorch | `EMBEDDING_PROVIDER=local`, `EMBEDDING_MODEL=BAAI/bge-base-en-v1.5` (`768` dims) |
+| **PyTorch Embeddings** | Hugging Face / PyTorch | `EMBEDDING_PROVIDER=pytorch` (or `local`), `EMBEDDING_MODEL=BAAI/bge-base-en-v1.5` (`768` dims) |
+| **ONNX Embeddings** | FastEmbed / ONNX Runtime | `EMBEDDING_PROVIDER=onnx`, `EMBEDDING_MODEL=BAAI/bge-base-en-v1.5` (quantized CPU ONNX) |
 | **Cloud Embeddings** | Google Gemini REST API | `EMBEDDING_PROVIDER=gemini`, `gemini-embedding-001` with `outputDimensionality=768` |
 
 - Provider selection and fallback validation are handled cleanly in `resolve_provider_and_model()` and `get_llm_provider()` without silently mixing incompatible provider keys. Configure keys solely via environment variables (`GEMINI_API_KEY`, `GROQ_API_KEY`).
@@ -232,6 +258,9 @@ All API v1 routes are mounted under `API_V1_PREFIX=/api/v1`. When running locall
 | **Documents** | `GET` | `/api/v1/documents/{document_id}/chunks` | List document semantic chunks | Bearer JWT |
 | **Documents** | `GET` | `/api/v1/documents/{document_id}/chunk-summary` | Get chunk token statistics | Bearer JWT |
 | **Documents** | `POST` | `/api/v1/documents/{document_id}/embed` | Trigger/rerun embedding generation | Bearer JWT |
+| **Documents** | `POST` | `/api/v1/documents/{document_id}/reprocess` | Idempotently reprocess failed/interrupted doc | Bearer JWT |
+| **Documents** | `GET` | `/api/v1/documents/embedding-compatibility` | Check active embedding space compatibility | Bearer JWT |
+| **Documents** | `POST` | `/api/v1/documents/reindex` | Re-index incompatible/selected user docs | Bearer JWT |
 | **Documents** | `GET` | `/api/v1/documents/{document_id}/embedding-status` | Poll embedding progress & counts | Bearer JWT |
 | **Documents** | `GET` | `/api/v1/documents/{document_id}/embedding-summary` | Get embedding model & timing summary | Bearer JWT |
 | **Documents** | `POST` | `/api/v1/documents/{document_id}/search` | Hybrid search scoped to one document | Bearer JWT |
@@ -295,10 +324,12 @@ Enterprise-RAG-AI-Assistant/
 │   │   ├── services/             # RAG, retrieval, embedding, R2/local storage, OAuth, chat, memory
 │   │   └── tasks/                # Celery app & async document/embedding tasks
 │   ├── tests/                    # Backend pytest suite (unit, security, isolation, regression)
-│   ├── .env.example              # Backend environment variable template
-│   ├── Dockerfile                # Multi-stage backend image
-│   ├── requirements.txt          # Full local/container dependencies (with SentenceTransformers)
-│   └── requirements-render.txt   # Lightweight Render free-tier requirements (no PyTorch)
+│   ├── .env.example              # Enterprise/local backend environment template
+│   ├── .env.render.example       # Cloud profile (Render Free) environment template
+│   ├── Dockerfile                # Full multi-stage backend image
+│   ├── requirements.txt          # Full enterprise dependencies (with PyTorch)
+│   ├── requirements-render.txt   # Lightweight Render requirements (Gemini embeddings)
+│   └── requirements-onnx.txt     # Optional FastEmbed ONNX requirements (no PyTorch)
 ├── frontend/
 │   ├── src/
 │   │   ├── app/                  # Next.js App Router pages (/chat, /agent, /documents, /search, /settings, ...)
@@ -308,9 +339,12 @@ Enterprise-RAG-AI-Assistant/
 │   ├── .env.production           # Frontend production env template
 │   ├── Dockerfile                # Multi-stage standalone Next.js image
 │   └── package.json              # Node dependencies & scripts
+├── .github/workflows/            # CI pipeline + GHCR Render image publishing workflow
 ├── docs/                         # Architecture, API, database, security & operations guides
 ├── docker-compose.yml            # Full 6-service local Docker stack
-├── Dockerfile                    # Single-container supervisord build (PORT=7860)
+├── Dockerfile                    # Enterprise single-container supervisord build (PORT=7860)
+├── Dockerfile.render             # Lightweight cloud Render Dockerfile (PORT=$PORT)
+├── Dockerfile.onnx               # Optional FastEmbed ONNX Dockerfile
 ├── supervisord.conf              # Uvicorn + Celery process supervisor config
 └── LICENSE                       # MIT License
 ```
@@ -419,14 +453,17 @@ Based on [backend/.env.example](./backend/.env.example), [settings.py](./backend
 
 | Variable | Purpose | Required | Safe Example Placeholder |
 |---|---|---|---|
+| `DEPLOYMENT_PROFILE` | `enterprise` (full local) or `cloud` (512 MB profile) | Yes | `enterprise` |
 | `ENVIRONMENT` | Runtime mode (`development` \| `staging` \| `production`) | Yes | `development` |
 | `DEBUG` | Debug logs / SQL echo (forced `False` in `production`) | No | `false` |
-| `PORT` | Server port (`8000` local, `7860` container default) | No | `8000` |
-| `WORKERS` | Uvicorn worker count | No | `1` |
-| `LOG_FORMAT` | `text` (local) or `json` (containers/prod) | No | `text` |
+| `PORT` | Server port (`8000` local, `10000` Render default) | No | `8000` |
+| `WORKERS` | Uvicorn worker count (`1` in cloud profile) | No | `1` |
+| `LOG_FORMAT` | `text` (local) or `json` (containers/cloud) | No | `text` |
 | `DATABASE_URL` | PostgreSQL (+ `pgvector`) connection string | Yes | `postgresql+asyncpg://raguser:ragpassword@localhost:5432/ragdb` |
+| `MIGRATION_DATABASE_URL` | Optional direct Neon URL for Alembic when `DATABASE_URL` uses `-pooler` | No | `postgresql://user:pass@ep-direct.neon.tech/neondb?sslmode=require` |
 | `REDIS_URL` | Redis URL (`redis://` local or `rediss://` TLS TCP) | Yes | `redis://localhost:6379/0` |
 | `USE_CELERY_WORKER` | `true` for Celery worker, `false` for in-process `BackgroundTasks` | No | `true` |
+| `MAX_CONCURRENT_INGESTION` | Concurrent in-process ingestion cap (`1` in cloud) | No | `4` |
 | `SECRET_KEY` | JWT signing secret (`>= 32` chars in production) | Yes | `your_64_hex_char_secret_key_here` |
 | `ENCRYPTION_MASTER_KEY` | 32-byte (`64` hex char) AES-256-GCM OAuth vault key | For OAuth | `your_64_hex_char_master_key_here` |
 | `ALLOWED_ORIGINS` | Allowed CORS frontend origins (no `*` with credentials in prod) | Yes | `http://localhost:3000` |
@@ -440,11 +477,13 @@ Based on [backend/.env.example](./backend/.env.example), [settings.py](./backend
 | `R2_ENDPOINT_URL` | Optional explicit R2 S3 endpoint override | No | `https://<account_id>.r2.cloudflarestorage.com` |
 | `LLM_PROVIDER` | Primary chat/RAG provider (`gemini` or `groq`) | Yes | `gemini` |
 | `GEMINI_API_KEY` | Google AI Studio / Gemini API key | Yes | `your_api_key_here` |
-| `GEMINI_MODEL` | Gemini chat model identifier | No | `gemini-2.0-flash` |
+| `GEMINI_MODEL` | Gemini chat model identifier | No | `gemini-3.5-flash` |
 | `GROQ_API_KEY` | Groq Cloud API key | Optional | `your_api_key_here` |
 | `GROQ_MODEL` | Groq model identifier | No | `llama-3.3-70b-versatile` |
-| `EMBEDDING_PROVIDER` | `local` (`BGE`) or `gemini` (`gemini-embedding-001`) | No | `local` |
+| `EMBEDDING_PROVIDER` | `pytorch` (`local`), `onnx`, or `gemini` | No | `pytorch` |
 | `EMBEDDING_MODEL` | Embedding model name | No | `BAAI/bge-base-en-v1.5` |
+| `EMBEDDING_ONNX_THREADS` | CPU thread cap for `onnx` mode | No | `1` |
+| `EMBEDDING_MAX_LENGTH` | Max sequence length cap for local/ONNX | No | `512` |
 | `VECTOR_DIMENSION` | Embedding vector dimensions | No | `768` |
 | `OAUTH_REDIRECT_BASE_URL` | Backend public origin for OAuth callbacks (`https://` in prod) | For OAuth | `http://localhost:8000` |
 | `FRONTEND_URL` | Frontend SPA origin for OAuth post-consent handoff | For OAuth | `http://localhost:3000` |
@@ -498,18 +537,38 @@ docker compose down -v
 
 ## Deployment
 
-> **Status:** Target cloud architecture is **configured in the repository and not yet deployed live**. None of the external cloud endpoints below should be treated as live until provisioned and verified.
+> **Status:** Both Enterprise and Lightweight Cloud profiles are **configured and offline-tested in the repository; live cloud endpoints are not yet provisioned**. See [DEPLOYMENT.md](./DEPLOYMENT.md) for the complete manual step-by-step runbook.
+
+### Lightweight Docker & GHCR Image Build
+
+```bash
+# Build Render cloud image (Gemini API embeddings, no PyTorch)
+docker build -f Dockerfile.render -t nexusai-render:local .
+
+# Test within Render Free resource caps (512 MB RAM, 0.1 CPU)
+docker run --rm -p 10000:10000 --memory=512m --memory-swap=512m --cpus=0.1 \
+  --env-file backend/.env.render.example nexusai-render:local
+
+# Optional ONNX lightweight variant (FastEmbed quantized BGE)
+docker build -f Dockerfile.onnx -t nexusai-onnx:local .
+```
+
+GitHub Actions workflow [publish-render-image.yml](./.github/workflows/publish-render-image.yml) automates cloud profile tests, container smoke verification, and publishing to:
+
+```text
+ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest
+```
 
 ### Target Free-Tier Cloud Architecture
 
 | Component | Target Platform | Verified Configuration Notes |
 |---|---|---|
-| **Frontend** | **Vercel** (Hobby) | Root directory `frontend/`; set `NEXT_PUBLIC_API_URL=https://<render-service>.onrender.com/api/v1`. Calls FastAPI directly so SSE streaming is not buffered by Next.js routes. |
-| **Backend API** | **Render** (Free Web Service) | Root directory `backend/`; build `pip install -r requirements-render.txt`; start `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers`. Uses `EMBEDDING_PROVIDER=gemini` (avoids PyTorch OOM on 512 MB RAM) and `USE_CELERY_WORKER=false` (uses `BackgroundTasks` instead of a paid worker). |
-| **Database** | **Neon** (Free Postgres + `pgvector`) | URL normalization in [url_utils.py](./backend/app/db/url_utils.py) strips `sslmode`/`channel_binding` query params incompatible with `asyncpg`. Run `alembic upgrade head` against Neon before serving traffic. |
+| **Frontend** | **Vercel** (Hobby) | Root directory `frontend/`; set `NEXT_PUBLIC_API_URL=https://<render-service>.onrender.com/api/v1`. [api.ts](./frontend/src/lib/api.ts) normalizes trailing slashes and avoids `/api/v1` duplication. |
+| **Backend API** | **Render** (Free Web Service) | Existing Image `ghcr.io/hariom9951/enterprise-rag-ai-assistant:latest`, Health Check `/api/v1/health`. Runs pre-start checks + `alembic upgrade head` ([startup.py](./backend/app/db/startup.py)) before single-worker Uvicorn on dynamic `$PORT`. |
+| **Database** | **Neon** (Free Postgres + `pgvector`) | [url_utils.py](./backend/app/db/url_utils.py) normalizes Neon `sslmode`/`channel_binding` for `asyncpg`. Supports optional `MIGRATION_DATABASE_URL` for direct non-pooled migrations. |
 | **Redis** | **Upstash Redis** (Free TLS TCP) | Configure `REDIS_URL` with the `rediss://...` TLS TCP URL (not the REST URL), as `redis.asyncio` and `OAuthStateService` Lua `GETDEL` require Redis TCP commands. |
-| **Object Storage** | **Cloudflare R2** | Set `STORAGE_BACKEND=r2` + R2 credentials so uploaded PDFs/DOCX/TXT survive Render's ephemeral disk restarts. *(Requires activating R2 on Cloudflare with a payment method on file; `STORAGE_BACKEND=local` remains available for temporary/local setups.)* |
-| **LLM & Embeddings** | **Google Gemini & Groq** | Controlled via `GEMINI_API_KEY` and `GROQ_API_KEY`. |
+| **Object Storage** | **Cloudflare R2** | Set `STORAGE_BACKEND=r2` + R2 credentials (`backend/.env.render.example`) for persistent binaries, or start with `STORAGE_BACKEND=local` for ephemeral initial smoke tests. |
+| **LLM & Embeddings** | **Google Gemini & Groq** | `EMBEDDING_PROVIDER=gemini` (`gemini-embedding-001`) + Gemini/Groq chat APIs. |
 
 **Production OAuth Redirect URIs to configure once deployed:**
 - GitHub OAuth App: `https://<your-backend-domain>/api/v1/oauth/github/callback`
@@ -538,6 +597,22 @@ Security controls verified directly in source modules:
 - **R2 Card Requirement:** Enabling Cloudflare R2's free tier (`10 GB-month`) requires adding a payment card on file.
 - **Client Token Storage:** Browser JWT access/refresh tokens are stored in `localStorage` ([auth.ts](./frontend/src/lib/auth.ts)) rather than `HttpOnly` cookies.
 - **Unauthenticated Telemetry Endpoint:** `GET /api/v1/metrics` currently exposes system CPU/memory/queue stats without authentication.
+
+---
+
+## Verification, Measurements & Troubleshooting
+
+### Verified Offline Measurements (Local Environment)
+- **Cloud Profile Import Footprint (`DEPLOYMENT_PROFILE=cloud`):** `145.4 MB` RSS in local Python 3.12 (`torch=False`, `sentence_transformers=False`, `fastembed=False`), confirming heavy ML frameworks remain unimported during startup.
+- **Static & Security Checks:** `pip check` (`0` broken dependencies), `ruff check` (`0` errors), `mypy app` (`0` issues across 128 source files), and `bandit -r app/ -ll -ii` (`0` medium/high issues across 25,021 lines).
+- **Offline Test Suites:** Backend `pytest` passed `174` tests across 13 suites (`test_dual_deployment_profiles.py`, `test_cloud_deployment_adaptations.py`, `test_production_readiness.py`, `test_security_hardening.py`, `test_reliability.py`, `test_health.py`, `test_auth.py`, `test_documents.py`, `test_tasks.py`, `test_embeddings.py`, `test_retrieval.py`, `test_rag.py`, `test_chat.py`); Frontend `npm test`, `tsc --noEmit`, `eslint`, and `next build` passed `56/56` tests and built all 15 routes.
+- **Not Executed Locally:** Docker Desktop Linux engine (`dockerDesktopLinuxEngine`) was unavailable in the local Windows session, so `Dockerfile.render` / `Dockerfile.onnx` container image sizes and live `--memory=512m` runtime measurements await execution in GitHub Actions ([publish-render-image.yml](./.github/workflows/publish-render-image.yml)). Live Neon, Upstash, R2, Render, and Vercel deployments are not yet provisioned.
+
+### Common Troubleshooting
+- **Cold-start delay / HTTP 502–503 from Render or Neon:** Render Free spins down after 15 minutes idle and Neon scales to zero after 5 minutes; retry after ~30–60s (`startup.py` automatically retries DB checks cleanly).
+- **Empty search results after switching embedding providers:** Run `GET /api/v1/documents/embedding-compatibility` and `POST /api/v1/documents/reindex` so chunks are re-embedded with the active model.
+- **Documents marked `FAILED` after Render restart:** In-process `BackgroundTasks` are non-durable across restarts (`recover_interrupted_documents()` marks stale tasks `FAILED` safely). Trigger `POST /api/v1/documents/{id}/reprocess` to resume idempotently.
+- **OAuth returns `503`:** Verify Upstash `REDIS_URL` uses the `rediss://` TLS TCP endpoint and `ENCRYPTION_MASTER_KEY` is a 64-hex-char secret.
 
 ---
 

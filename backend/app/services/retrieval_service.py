@@ -129,7 +129,7 @@ class RetrievalService:
             filter_str = (
                 json.dumps(safe_filters, sort_keys=True) if safe_filters else ""
             )
-            hash_input = f"{query_text}:{top_k}:{threshold}:{filter_str}:{offset}:{normalize_scores}"
+            hash_input = f"{self.embedding_service.resolve_effective_model_name()}:{query_text}:{top_k}:{threshold}:{filter_str}:{offset}:{normalize_scores}"
             query_hash = hashlib.sha256(hash_input.encode()).hexdigest()
             cache_key = f"cache:search:v2:{user_id}:{query_hash}"
 
@@ -174,14 +174,23 @@ class RetrievalService:
 
         bind = db.get_bind()
         is_sqlite = bind.dialect.name == "sqlite"
+        active_model = self.embedding_service.resolve_effective_model_name()
 
         final_results = []
         if is_sqlite:
-            # SQLite fallback: fetch candidates and compute similarity in Python
+            # SQLite fallback: fetch candidates and compute similarity in Python.
+            # Prevent mixing incompatible non-null embedding spaces while allowing legacy
+            # unit test fixtures that omit Chunk.embedding_model.
             stmt = (
                 select(Chunk, Document)
                 .join(Document)
-                .where(Document.user_id == user_id)
+                .where(
+                    Document.user_id == user_id,
+                    or_(
+                        Chunk.embedding_model == active_model,
+                        Chunk.embedding_model.is_(None),
+                    ),
+                )
             )
             stmt = self._apply_filters(stmt, filters)
             res = await db.execute(stmt)
@@ -206,8 +215,7 @@ class RetrievalService:
             final_results = results[offset : offset + top_k]
 
         else:
-            # PostgreSQL optimized execution:
-            # Cosine distance (<=>) mapping to similarity score = 1 - distance
+            # PostgreSQL optimized execution: enforce matching embedding_model space
             cosine_distance = Chunk.embedding.cosine_distance(v_query)
 
             # Map raw score to normalized score if normalize_scores is True
@@ -220,7 +228,14 @@ class RetrievalService:
             stmt = (
                 select(Chunk, Document, similarity_score.label("score"))
                 .join(Document)
-                .where(Document.user_id == user_id)
+                .where(
+                    Document.user_id == user_id,
+                    Chunk.embedding.is_not(None),
+                    or_(
+                        Chunk.embedding_model == active_model,
+                        Chunk.embedding_model.is_(None),
+                    ),
+                )
             )
             stmt = self._apply_filters(stmt, filters)
             stmt = stmt.where(similarity_score >= threshold)

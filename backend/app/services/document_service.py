@@ -7,6 +7,7 @@ deduplication via SHA-256 checksum, local disk storage, and database CRUD.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import uuid
@@ -104,15 +105,30 @@ async def _persist_uploaded_file(
     return final_path
 
 
+_ingestion_semaphore: asyncio.Semaphore | None = None
+_ingestion_semaphore_limit: int | None = None
+
+
+def _get_ingestion_semaphore() -> asyncio.Semaphore:
+    """Return a lazily-initialized concurrency semaphore bounded by max_concurrent_ingestion."""
+    global _ingestion_semaphore, _ingestion_semaphore_limit
+    limit = max(1, settings.max_concurrent_ingestion)
+    if _ingestion_semaphore is None or _ingestion_semaphore_limit != limit:
+        _ingestion_semaphore = asyncio.Semaphore(limit)
+        _ingestion_semaphore_limit = limit
+    return _ingestion_semaphore
+
+
 async def run_inprocess_document_processing(doc_id: uuid.UUID) -> None:
     """Execute document extraction, chunking, and embedding inside FastAPI BackgroundTasks."""
     from app.tasks.document_tasks import _async_handle_failure, _async_process_document
 
-    try:
-        await _async_process_document(doc_id)
-    except Exception as exc:
-        logger.error(f"In-process background processing failed for {doc_id}: {exc}")
-        await _async_handle_failure(doc_id)
+    async with _get_ingestion_semaphore():
+        try:
+            await _async_process_document(doc_id)
+        except Exception as exc:
+            logger.error(f"In-process background processing failed for {doc_id}: {exc}")
+            await _async_handle_failure(doc_id)
 
 
 async def run_inprocess_document_embedding(doc_id: uuid.UUID) -> None:
@@ -120,17 +136,60 @@ async def run_inprocess_document_embedding(doc_id: uuid.UUID) -> None:
     from app.services.embedding_service import EmbeddingService
     from app.tasks.document_tasks import get_async_session
 
-    try:
-        async with get_async_session() as db:
-            db = getattr(db, "_session", db)
-            result = await db.execute(select(Document).where(Document.id == doc_id))
-            doc = result.scalar_one_or_none()
-            if not doc:
-                raise ValueError(f"Document {doc_id} not found.")
-            embedder = EmbeddingService()
-            await embedder.embed_document_chunks(db, doc_id)
-    except Exception as exc:
-        logger.error(f"In-process background embedding failed for {doc_id}: {exc}")
+    async with _get_ingestion_semaphore():
+        try:
+            async with get_async_session() as db:
+                db = getattr(db, "_session", db)
+                result = await db.execute(select(Document).where(Document.id == doc_id))
+                doc = result.scalar_one_or_none()
+                if not doc:
+                    raise ValueError(f"Document {doc_id} not found.")
+                embedder = EmbeddingService()
+                await embedder.embed_document_chunks(db, doc_id)
+        except Exception as exc:
+            logger.error(f"In-process background embedding failed for {doc_id}: {exc}")
+
+
+async def recover_interrupted_documents(db: AsyncSession) -> int:
+    """
+    Detect documents left in QUEUED or PROCESSING states after an unclean shutdown
+    when using in-process BackgroundTasks, marking them FAILED so users can retry.
+    """
+    result = await db.execute(
+        select(Document).where(Document.processing_status.in_(["QUEUED", "PROCESSING"]))
+    )
+    interrupted = list(result.scalars().all())
+    if not interrupted:
+        return 0
+    for doc in interrupted:
+        doc.processing_status = "FAILED"
+    await db.commit()
+    logger.warning(
+        f"[Startup] Marked {len(interrupted)} interrupted background document task(s) as FAILED for safe retry."
+    )
+    return len(interrupted)
+
+
+async def queue_document_reprocess(
+    db: AsyncSession,
+    doc: Document,
+    user_id: uuid.UUID,
+    background_tasks: BackgroundTasks | None = None,
+) -> DocumentResponse:
+    """Idempotently re-queue full extraction, chunking, and embedding for a document."""
+    doc.processing_status = "QUEUED"
+    await db.commit()
+    await db.refresh(doc)
+    response_dto = DocumentResponse.model_validate(doc)
+
+    if settings.use_celery_worker or background_tasks is None:
+        from app.tasks.document_tasks import process_document
+
+        task = process_document.delay(str(doc.id))
+        await _bind_job_owner(task, user_id)
+    else:
+        background_tasks.add_task(run_inprocess_document_processing, doc.id)
+    return response_dto
 
 
 async def upload_document(

@@ -61,6 +61,13 @@ class Settings(BaseSettings):
         default="development",
         description="Deployment environment identifier.",
     )
+    deployment_profile: Literal["enterprise", "cloud"] = Field(
+        default="enterprise",
+        description=(
+            "Runtime resource profile: 'enterprise' (local PyTorch BGE, Celery, full pools) "
+            "or 'cloud' (Gemini API embeddings, BackgroundTasks, 512 MB RAM optimizations)."
+        ),
+    )
 
     # -------------------------------------------------------------------------
     # Server
@@ -146,6 +153,13 @@ class Settings(BaseSettings):
     database_url: str = Field(
         default="postgresql+asyncpg://raguser:ragpassword@localhost:5432/ragdb",
         description="Async SQLAlchemy database connection string.",
+    )
+    migration_database_url: str | None = Field(
+        default=None,
+        description=(
+            "Optional direct PostgreSQL URL used exclusively for Alembic migrations "
+            "(useful when DATABASE_URL points to a Neon -pooler PgBouncer endpoint)."
+        ),
     )
 
     # -------------------------------------------------------------------------
@@ -284,6 +298,12 @@ class Settings(BaseSettings):
             "run in-process via FastAPI BackgroundTasks when False (free-tier single-service mode)."
         ),
     )
+    max_concurrent_ingestion: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="Maximum concurrent in-process document ingestion/embedding tasks.",
+    )
 
     # -------------------------------------------------------------------------
     # Phase 6: Intelligent Chunking & Metadata Enrichment
@@ -311,16 +331,16 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Phase 7: Vector Embeddings
     # -------------------------------------------------------------------------
-    embedding_provider: Literal["local", "gemini"] = Field(
-        default="local",
+    embedding_provider: Literal["pytorch", "onnx", "gemini", "local"] = Field(
+        default="pytorch",
         description=(
-            "Embedding generation backend: 'local' (SentenceTransformers BGE) or "
-            "'gemini' (Gemini REST API, recommended for <=512 MB RAM containers)."
+            "Embedding generation backend: 'pytorch' (or 'local' alias: SentenceTransformers BGE), "
+            "'onnx' (lightweight local FastEmbed quantized ONNX), or 'gemini' (Gemini REST API)."
         ),
     )
     embedding_model: str = Field(
         default="BAAI/bge-base-en-v1.5",
-        description="The SentenceTransformers model name or path.",
+        description="Embedding model identifier for the active embedding provider.",
     )
     embedding_batch_size: int = Field(
         default=32,
@@ -329,7 +349,19 @@ class Settings(BaseSettings):
     )
     embedding_device: str = Field(
         default="cpu",
-        description="Hardware device for model execution (cpu, cuda, mps).",
+        description="Hardware device for PyTorch model execution (cpu, cuda, mps).",
+    )
+    embedding_onnx_threads: int = Field(
+        default=1,
+        ge=1,
+        le=8,
+        description="CPU intra-op thread limit for ONNX Runtime embedding inference.",
+    )
+    embedding_max_length: int = Field(
+        default=512,
+        ge=64,
+        le=2048,
+        description="Maximum token/character sequence cap passed to local/ONNX embedders.",
     )
     vector_dimension: int = Field(
         default=768,
@@ -518,12 +550,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_security(self) -> Self:
         """
-        Validate security constraints in production.
-
-        Enforces:
-        1. SECRET_KEY cannot be missing, empty, default/placeholder, or shorter than 32 chars in production.
-        2. Wildcard ALLOWED_ORIGINS ('*') is strictly forbidden when allow_credentials=True in production.
+        Apply deployment-profile defaults and validate production security constraints.
         """
+        self._apply_deployment_profile_defaults()
+
         lowered_key = (self.secret_key or "").lower().strip()
         is_placeholder = (
             not lowered_key
@@ -642,6 +672,28 @@ class Settings(BaseSettings):
                 "R2_SECRET_ACCESS_KEY, and either R2_ACCOUNT_ID or R2_ENDPOINT_URL."
             )
 
+    def _apply_deployment_profile_defaults(self) -> None:
+        """Apply resource-constrained defaults for DEPLOYMENT_PROFILE='cloud' without overriding explicit settings."""
+        if self.deployment_profile != "cloud":
+            return
+
+        cloud_defaults: dict[str, object] = {
+            "embedding_provider": "gemini",
+            "use_celery_worker": False,
+            "workers": 1,
+            "max_upload_size_mb": 10,
+            "embedding_batch_size": 8,
+            "rag_top_k": 5,
+            "rag_max_context_tokens": 3000,
+            "database_pool_size": 3,
+            "database_max_overflow": 2,
+            "max_concurrent_ingestion": 1,
+            "log_format": "json",
+        }
+        for field_name, default_val in cloud_defaults.items():
+            if field_name not in self.model_fields_set:
+                setattr(self, field_name, default_val)
+
     def _validate_oauth_settings(self) -> None:
         """Validate OAuth base URLs and GitHub/Google OAuth configuration completeness."""
         self._assert_valid_http_url(
@@ -734,6 +786,13 @@ class Settings(BaseSettings):
         raw = self.google_drive_oauth_scopes.replace(",", " ")
         scopes = [s.strip() for s in raw.split() if s.strip()]
         return scopes if scopes else ["https://www.googleapis.com/auth/drive.readonly"]
+
+    @property
+    def normalized_embedding_provider(self) -> Literal["pytorch", "onnx", "gemini"]:
+        """Return canonical embedding provider name ('local' maps to 'pytorch')."""
+        if self.embedding_provider == "local":
+            return "pytorch"
+        return self.embedding_provider
 
     @property
     def is_production(self) -> bool:

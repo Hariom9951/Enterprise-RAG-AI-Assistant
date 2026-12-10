@@ -1,0 +1,237 @@
+name: Publish Render Image to GHCR
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "Dockerfile.render"
+      - "Dockerfile.render.dockerignore"
+      - ".github/workflows/publish-render-image.yml"
+
+concurrency:
+  group: publish-render-image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: hariom9951/enterprise-rag-ai-assistant
+
+jobs:
+  # ── 1. Validate Cloud Profile Tests Before Image Publication ──────────────
+  verify-cloud-profile:
+    name: Verify Lightweight Cloud Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.event_name != 'pull_request'
+
+    defaults:
+      run:
+        working-directory: ./backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ./backend/requirements-render.txt
+
+      - name: Install cloud dependencies and offline test tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-render.txt
+          pip install pytest==8.3.4 pytest-asyncio==0.24.0 anyio==4.7.0 aiosqlite==0.20.0
+
+      - name: Verify dependency consistency and absence of PyTorch
+        run: |
+          pip check
+          python -c "import importlib.util; assert importlib.util.find_spec('torch') is None; assert importlib.util.find_spec('sentence_transformers') is None"
+
+      - name: Run cloud adaptation and production readiness tests
+        env:
+          DEPLOYMENT_PROFILE: cloud
+          ENVIRONMENT: development
+          SECRET_KEY: ci-offline-verification-secret-key-at-least-32-chars
+        run: |
+          pytest \
+            tests/test_dual_deployment_profiles.py \
+            tests/test_cloud_deployment_adaptations.py \
+            tests/test_production_readiness.py \
+            tests/test_health.py \
+            tests/test_auth.py \
+            -q
+
+  # ── 2. Build Once, Smoke-Test Exact Image (512MB/0.1CPU), and Publish ─────
+  build-and-publish:
+    name: Build and Publish GHCR Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: verify-cloud-profile
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate lowercase GHCR metadata and OCI labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=,format=short
+          labels: |
+            org.opencontainers.image.title=NexusAI Enterprise RAG Cloud Backend
+            org.opencontainers.image.description=Lightweight FastAPI backend image for Render Free Tier (Profile B)
+            org.opencontainers.image.source=https://github.com/Hariom9951/Enterprise-RAG-AI-Assistant
+            org.opencontainers.image.licenses=MIT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build exact release image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.render
+          platforms: linux/amd64
+          push: false
+          load: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Inspect image size and verify zero secrets or heavy ML packages
+        run: |
+          PRIMARY_TAG=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n 1)
+          RAW_BYTES=$(docker image inspect "$PRIMARY_TAG" --format '{{.Size}}')
+          COMPRESSED_BYTES=$(docker save "$PRIMARY_TAG" | gzip -c | wc -c)
+          echo "UNCOMPRESSED_SIZE_MB=$((RAW_BYTES / 1024 / 1024))"
+          echo "COMPRESSED_SIZE_MB=$((COMPRESSED_BYTES / 1024 / 1024))"
+          docker run --rm --entrypoint sh "$PRIMARY_TAG" -c '
+            set -e
+            test ! -e /app/.env
+            test ! -e /app/.git
+            test ! -d /app/tests
+            test ! -d /app/frontend
+            test ! -d /app/storage_smoke_test
+            python -c "import importlib.util; assert importlib.util.find_spec(\"torch\") is None; assert importlib.util.find_spec(\"sentence_transformers\") is None; print(\"IMAGE_CONTENTS_VERIFIED\")"
+          '
+
+      - name: Smoke-test exact image under Render Free caps (512m RAM, 0.1 CPU)
+        run: |
+          set -e
+          PRIMARY_TAG=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n 1)
+          docker network create smoke-net
+          docker run -d --name smoke-pg --network smoke-net \
+            -e POSTGRES_USER=smoke -e POSTGRES_PASSWORD=smoke_pw -e POSTGRES_DB=smokedb \
+            pgvector/pgvector:pg16
+          docker run -d --name smoke-redis --network smoke-net redis:7-alpine
+
+          for i in $(seq 1 30); do
+            if docker exec smoke-pg pg_isready -U smoke -d smokedb >/dev/null 2>&1 && \
+               docker exec smoke-redis redis-cli ping >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          docker run -d --name smoke-api --network smoke-net -p 10000:10000 \
+            --memory=512m --memory-swap=512m --cpus=0.1 \
+            -e DEPLOYMENT_PROFILE=cloud \
+            -e ENVIRONMENT=production \
+            -e PORT=10000 \
+            -e WORKERS=1 \
+            -e SECRET_KEY=ci-disposable-smoke-secret-key-at-least-32-chars \
+            -e ENCRYPTION_MASTER_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            -e ALLOWED_ORIGINS=https://example.vercel.app \
+            -e ALLOW_CREDENTIALS=true \
+            -e DATABASE_URL=postgresql://smoke:smoke_pw@smoke-pg:5432/smokedb?sslmode=disable \
+            -e REDIS_URL=redis://smoke-redis:6379/0 \
+            "$PRIMARY_TAG"
+
+          echo "Waiting for migrations and Uvicorn under 0.1 CPU..."
+          READY=0
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:10000/api/v1/ready >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+
+          docker logs smoke-api
+          if [ "$READY" -ne 1 ]; then
+            echo "Container failed readiness check."
+            exit 1
+          fi
+
+          echo "Idle container stats:"
+          docker stats --no-stream smoke-api
+
+          echo "Running auth + document compatibility smoke checks..."
+          curl -fsS http://127.0.0.1:10000/api/v1/health
+          echo ""
+          curl -fsS http://127.0.0.1:10000/api/v1/ready
+          echo ""
+          curl -fsS -X POST http://127.0.0.1:10000/api/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"full_name":"CI Smoke User","email":"ci_smoke@example.com","password":"SmokePassword123!"}' >/dev/null
+          TOKEN=$(curl -fsS -X POST http://127.0.0.1:10000/api/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"email":"ci_smoke@example.com","password":"SmokePassword123!"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+          curl -fsS http://127.0.0.1:10000/api/v1/documents \
+            -H "Authorization: Bearer $TOKEN"
+          echo ""
+          curl -fsS http://127.0.0.1:10000/api/v1/documents/embedding-compatibility \
+            -H "Authorization: Bearer $TOKEN"
+          echo ""
+
+          echo "Post-request container stats:"
+          docker stats --no-stream smoke-api
+          OOM=$(docker inspect smoke-api --format '{{.State.OOMKilled}}')
+          echo "OOMKilled=$OOM"
+          test "$OOM" = "false"
+
+      - name: Clean up disposable smoke containers
+        if: always()
+        run: |
+          docker rm -f smoke-api smoke-pg smoke-redis >/dev/null 2>&1 || true
+          docker network rm smoke-net >/dev/null 2>&1 || true
+
+      - name: Push validated GHCR image tags
+        run: |
+          for tag in ${{ steps.meta.outputs.tags }}; do
+            docker push "$tag"
+          done
+
+      - name: Trigger optional Render deploy hook
+        if: env.HAS_RENDER_HOOK == 'true'
+        env:
+          HAS_RENDER_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' }}
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+          echo "Triggered Render deployment hook successfully."

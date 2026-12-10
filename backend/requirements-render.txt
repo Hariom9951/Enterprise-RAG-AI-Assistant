@@ -1,10 +1,10 @@
 # =============================================================================
-# Enterprise RAG AI Assistant — Render Free-Tier Backend Requirements
+# Enterprise RAG AI Assistant — Render Free-Tier Cloud Requirements
 # =============================================================================
-# Lightweight production dependencies for Render (512 MB RAM free tier):
-#   - Excludes torch / sentence-transformers (use EMBEDDING_PROVIDER=gemini)
+# Lightweight production dependencies for DEPLOYMENT_PROFILE=cloud (512 MB RAM):
+#   - Uses EMBEDDING_PROVIDER=gemini (no torch, sentence-transformers, transformers, CUDA)
 #   - Excludes dev/test tools (pytest, ruff, mypy, black, pre-commit)
-#   - Uses FastAPI BackgroundTasks (USE_CELERY_WORKER=false)
+#   - Retains celery package purely for shared module imports while worker runs disabled
 # =============================================================================
 
 fastapi==0.115.6
@@ -21,6 +21,7 @@ asyncpg==0.30.0
 alembic==1.14.0
 
 python-jose[cryptography]==3.3.0
+cryptography==49.0.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.2.1
 email-validator==2.2.0
@@ -34,6 +35,7 @@ charset-normalizer==3.4.1
 langdetect==1.0.9
 tiktoken==0.8.0
 
+numpy==2.5.1
 pgvector==0.3.2
 langchain-core==1.6.10
 langgraph==1.2.15

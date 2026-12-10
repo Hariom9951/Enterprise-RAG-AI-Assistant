@@ -1,0 +1,70 @@
+# =============================================================================
+# NexusAI — Lightweight Cloud Dockerfile for Render Free Tier (Profile B)
+# =============================================================================
+# Multi-stage build using backend/requirements-render.txt:
+#   - Excludes PyTorch, SentenceTransformers, CUDA, dev tools, tests, frontend
+#   - Runs as non-root user (UID 1000)
+#   - Executes pre-start DB validation + Alembic migrations before single-worker Uvicorn
+#   - Binds 0.0.0.0:$PORT dynamically
+# =============================================================================
+
+# ── Stage 1: Builder ──────────────────────────────────────────────────────────
+FROM python:3.12-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/requirements-render.txt .
+
+RUN pip install --upgrade pip && \
+    pip install --prefix=/install --no-cache-dir -r requirements-render.txt && \
+    find /install -type d -name "__pycache__" -prune -exec rm -rf {} +
+
+
+# ── Stage 2: Runtime ──────────────────────────────────────────────────────────
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    HOST=0.0.0.0 \
+    PORT=10000 \
+    WORKERS=1 \
+    DEPLOYMENT_PROFILE=cloud \
+    ENVIRONMENT=production \
+    DEBUG=false \
+    LOG_FORMAT=json \
+    LOG_LEVEL=INFO \
+    EMBEDDING_PROVIDER=gemini \
+    USE_CELERY_WORKER=false \
+    STORAGE_DIR=/app/storage
+
+RUN groupadd --gid 1000 appgroup && \
+    useradd --uid 1000 --gid appgroup --shell /bin/bash --create-home appuser
+
+WORKDIR /app
+
+COPY --from=builder /install /usr/local
+
+COPY --chown=appuser:appgroup backend/app/ /app/app/
+COPY --chown=appuser:appgroup backend/alembic/ /app/alembic/
+COPY --chown=appuser:appgroup backend/alembic.ini /app/alembic.ini
+
+RUN mkdir -p /app/logs /app/storage/uploads /app/storage/processed \
+             /app/storage/failed /app/storage/temp && \
+    chown -R appuser:appgroup /app/logs /app/storage
+
+USER appuser
+
+EXPOSE 10000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"10000\")}/api/v1/health', timeout=5)" || exit 1
+
+CMD ["sh", "-c", "python -m app.db.startup && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000} --workers 1 --proxy-headers"]

@@ -49,8 +49,13 @@ target_metadata = Base.metadata
 from app.config.settings import settings  # noqa: E402
 from app.db.url_utils import prepare_async_engine_url_and_connect_args  # noqa: E402
 
+_raw_migration_url = (
+    settings.migration_database_url.strip()
+    if settings.migration_database_url and settings.migration_database_url.strip()
+    else settings.database_url
+)
 _alembic_db_url, _alembic_connect_args = prepare_async_engine_url_and_connect_args(
-    settings.database_url
+    _raw_migration_url
 )
 # Override alembic.ini's sqlalchemy.url with the value from pydantic-settings.
 config.set_main_option("sqlalchemy.url", _alembic_db_url)

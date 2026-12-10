@@ -96,6 +96,76 @@ async def list_documents(
 
 
 @router.get(
+    "/embedding-compatibility",
+    summary="Check vector embedding model compatibility.",
+    description=(
+        "Inspect active embedding provider/model metadata and count chunks created with "
+        "compatible vs incompatible embedding models."
+    ),
+)
+async def get_embedding_compatibility(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    from app.services.embedding_service import get_embedding_compatibility_summary
+
+    return await get_embedding_compatibility_summary(db, current_user.id)
+
+
+@router.post(
+    "/reindex",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Safely re-index documents for active embedding model.",
+    description=(
+        "Queue embedding regeneration for user documents whose chunks were embedded "
+        "with a different embedding model (or all documents when force=true)."
+    ),
+)
+async def reindex_user_documents(
+    background_tasks: BackgroundTasks,
+    force: bool = Query(
+        default=False,
+        description="When true, re-embed all user documents regardless of current model.",
+    ),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    from app.services.embedding_service import EmbeddingService
+
+    active_model = EmbeddingService.resolve_effective_model_name()
+    docs = await document_service.get_user_documents(
+        db=db, user_id=current_user.id, limit=500, offset=0
+    )
+
+    queued_ids: list[str] = []
+    for doc in docs:
+        chunk_models_res = await db.execute(
+            select(Chunk.embedding_model).where(Chunk.document_id == doc.id).distinct()
+        )
+        chunk_models = [row[0] for row in chunk_models_res.all()]
+        if not chunk_models:
+            continue
+        needs_reindex = force or any(m != active_model for m in chunk_models)
+        if not needs_reindex:
+            continue
+        if settings.use_celery_worker:
+            task = embed_document.delay(str(doc.id))
+            await document_service._bind_job_owner(task, current_user.id)
+        else:
+            background_tasks.add_task(
+                document_service.run_inprocess_document_embedding, doc.id
+            )
+        queued_ids.append(str(doc.id))
+
+    return {
+        "active_provider": EmbeddingService.resolve_effective_provider(),
+        "active_model": active_model,
+        "queued_documents": len(queued_ids),
+        "document_ids": queued_ids,
+    }
+
+
+@router.get(
     "/{document_id}",
     response_model=DocumentResponse,
     summary="Retrieve document metadata.",
@@ -311,6 +381,31 @@ async def generate_document_embeddings(
         )
 
     return {"message": "Embedding generation task scheduled successfully."}
+
+
+@router.post(
+    "/{document_id}/reprocess",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry or reprocess a document.",
+    description=(
+        "Idempotently re-run extraction, chunking, and embedding for a failed, "
+        "interrupted, or previously uploaded document."
+    ),
+)
+async def reprocess_document(
+    document_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> DocumentResponse:
+    doc = await document_service.get_document_by_id(db, document_id, current_user.id)
+    return await document_service.queue_document_reprocess(
+        db=db,
+        doc=doc,
+        user_id=current_user.id,
+        background_tasks=background_tasks,
+    )
 
 
 @router.get(

@@ -1,0 +1,10 @@
+# =============================================================================
+# Enterprise RAG AI Assistant — Optional Lightweight ONNX Requirements
+# =============================================================================
+# Installs the cloud runtime dependencies plus FastEmbed (ONNX Runtime CPU)
+# for local quantized BGE inference without PyTorch/CUDA overhead.
+# Usage: pip install -r requirements-onnx.txt
+# =============================================================================
+
+-r requirements-render.txt
+fastembed==0.9.1
