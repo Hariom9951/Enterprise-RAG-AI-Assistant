@@ -129,6 +129,7 @@ jobs:
           COMPRESSED_BYTES=$(docker save "$PRIMARY_TAG" | gzip -c | wc -c)
           echo "UNCOMPRESSED_SIZE_MB=$((RAW_BYTES / 1024 / 1024))"
           echo "COMPRESSED_SIZE_MB=$((COMPRESSED_BYTES / 1024 / 1024))"
+          echo "::notice title=GHCR Image Size::UNCOMPRESSED_SIZE_MB=$((RAW_BYTES / 1024 / 1024)) COMPRESSED_SIZE_MB=$((COMPRESSED_BYTES / 1024 / 1024))"
           docker run --rm --entrypoint sh "$PRIMARY_TAG" -c '
             set -e
             test ! -e /app/.env
@@ -194,6 +195,7 @@ jobs:
           fi
 
           echo "Idle container stats:"
+          IDLE_STATS=$(docker stats --no-stream --format '{{.MemUsage}} ({{.MemPerc}})' smoke-api)
           docker stats --no-stream smoke-api
 
           echo "Running auth + document compatibility smoke checks..."
@@ -215,9 +217,11 @@ jobs:
           echo ""
 
           echo "Post-request container stats:"
+          POST_STATS=$(docker stats --no-stream --format '{{.MemUsage}} ({{.MemPerc}})' smoke-api)
           docker stats --no-stream smoke-api
           OOM=$(docker inspect smoke-api --format '{{.State.OOMKilled}}')
           echo "OOMKilled=$OOM"
+          echo "::notice title=512MB/0.1CPU Memory Smoke Stats::idle=${IDLE_STATS} post=${POST_STATS} OOMKilled=${OOM}"
           test "$OOM" = "false"
 
       - name: Clean up disposable smoke containers
@@ -228,8 +232,10 @@ jobs:
 
       - name: Push validated GHCR image tags
         run: |
-          for tag in ${{ steps.meta.outputs.tags }}; do
-            docker push "$tag"
+          printf '%s\n' "${{ steps.meta.outputs.tags }}" | while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              docker push "$tag"
+            fi
           done
 
       - name: Trigger optional Render deploy hook
