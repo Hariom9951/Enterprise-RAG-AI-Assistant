@@ -55,6 +55,7 @@ COPY --from=builder /install /usr/local
 COPY --chown=appuser:appgroup backend/app/ /app/app/
 COPY --chown=appuser:appgroup backend/alembic/ /app/alembic/
 COPY --chown=appuser:appgroup backend/alembic.ini /app/alembic.ini
+RUN rm -f /app/alembic/__init__.py
 
 RUN mkdir -p /app/logs /app/storage/uploads /app/storage/processed \
              /app/storage/failed /app/storage/temp && \

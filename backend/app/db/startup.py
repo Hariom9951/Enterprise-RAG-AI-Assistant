@@ -11,13 +11,37 @@ Safe startup entrypoint for cloud deployments (e.g. Render Docker container):
 from __future__ import annotations
 
 import asyncio
-import subprocess
+import os
 import sys
+from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
 from app.config.settings import get_settings
 from app.db.session import dispose_engine, verify_database_connection
+
+
+def _import_alembic() -> tuple[Any, Any]:
+    """Import Alembic's ``command`` and ``Config`` without shadowing by local ``./alembic``."""
+    saved_path = list(sys.path)
+    cwd_norm = os.path.abspath(os.getcwd()).lower()
+    app_root = str(Path(__file__).resolve().parents[2]).lower()
+    sys.path = [
+        p
+        for p in saved_path
+        if p and os.path.abspath(p).lower() not in (cwd_norm, app_root)
+    ]
+    existing = sys.modules.get("alembic")
+    if existing is not None and not hasattr(existing, "command"):
+        sys.modules.pop("alembic", None)
+    try:
+        from alembic import command
+        from alembic.config import Config
+
+        return command, Config
+    finally:
+        sys.path = saved_path
 
 
 async def _verify_db_with_retries(
@@ -58,7 +82,11 @@ def main() -> int:
     asyncio.run(dispose_engine())
 
     logger.info("[Startup] Applying Alembic migrations (alembic upgrade head)...")
-    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], check=True)
+    command, Config = _import_alembic()
+    ini_path = Path(__file__).resolve().parents[2] / "alembic.ini"
+    alembic_cfg = Config(str(ini_path))
+    alembic_cfg.set_main_option("script_location", str(ini_path.parent / "alembic"))
+    command.upgrade(alembic_cfg, "head")
     logger.info("[Startup] Alembic migrations completed successfully.")
     return 0
 

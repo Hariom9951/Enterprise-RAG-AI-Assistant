@@ -179,6 +179,11 @@ jobs:
               READY=1
               break
             fi
+            RUNNING=$(docker inspect -f '{{.State.Running}}' smoke-api 2>/dev/null || echo "false")
+            if [ "$RUNNING" != "true" ]; then
+              echo "::error::smoke-api container exited unexpectedly during startup."
+              break
+            fi
             sleep 2
           done
 
