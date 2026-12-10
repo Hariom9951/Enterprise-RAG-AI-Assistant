@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 import math
-import sys
 import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -152,7 +151,14 @@ async def test_gemini_embedding_provider_768_dim_without_torch() -> None:
         kwargs["transport"] = transport
         return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
 
+    mock_get_model = AsyncMock(
+        side_effect=AssertionError(
+            "EmbeddingService.get_model must not be invoked when EMBEDDING_PROVIDER='gemini'"
+        )
+    )
     with (
+        patch.object(EmbeddingService, "_model", None),
+        patch.object(EmbeddingService, "get_model", new=mock_get_model),
         patch("app.services.embedding_service.settings.embedding_provider", "gemini"),
         patch(
             "app.services.embedding_service.settings.embedding_model",
@@ -172,6 +178,7 @@ async def test_gemini_embedding_provider_768_dim_without_torch() -> None:
         svc = EmbeddingService()
         assert svc.resolve_effective_model_name() == "gemini-embedding-001"
         vectors = await svc.embed_batch(["hello enterprise rag"])
+        assert EmbeddingService._model is None
 
     assert len(vectors) == 1
     assert len(vectors[0]) == 768
@@ -179,7 +186,7 @@ async def test_gemini_embedding_provider_768_dim_without_torch() -> None:
     assert math.isclose(vectors[0][1], 0.8, rel_tol=1e-6)
     reqs = captured_payload["requests"]
     assert isinstance(reqs, list) and reqs[0]["outputDimensionality"] == 768
-    assert "sentence_transformers" not in sys.modules or EmbeddingService._model is None
+    assert mock_get_model.await_count == 0
 
 
 @pytest.mark.asyncio

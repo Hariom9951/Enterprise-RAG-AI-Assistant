@@ -136,7 +136,7 @@ async def test_prevent_simultaneous_pytorch_and_onnx_loading() -> None:
         with pytest.raises(EmbeddingConfigurationError, match="while ONNX"):
             await EmbeddingService.get_model()
     finally:
-        EmbeddingService._pytorch_model = old_pytorch
+        EmbeddingService._model = old_pytorch
         EmbeddingService._onnx_model = old_onnx
 
 
